@@ -1,7 +1,7 @@
 {
 	"id": "echostrata",
 	"name": "Echostrata",
-	"version": "1.6.0",
+	"version": "1.6.1",
 	"minAppVersion": "1.5.7",
 	"description": "Record microphone + Mac system audio right inside a note, then transcribe (whisper.cpp) and summarise locally (Ollama) or with your favorite cloud provider.",
 	"author": "Martin Burkel",

@@ -328,7 +328,7 @@ class RecordingBar {
 		const job = this.plugin.jobs.find((j) => j.file.path === this.path);
 		if (job && this.progressText) {
 			this.progressText.setText(job.phase === "transcribing" ? `${job.message} ${job.progress}%` : job.message);
-			if (this.progressFill && job.phase === "transcribing") this.progressFill.setCssProps({ width: `${job.progress}%` });
+			if (this.progressFill && job.phase === "transcribing") this.progressFill.setCssStyles({ width: `${job.progress}%` });
 		}
 	}
 
@@ -345,7 +345,7 @@ class RecordingBar {
 				putIcon(this.micIconEl, muted ? "mic-off" : "mic");
 				this.micIconEl.setAttr("aria-label", muted ? "Unmute microphone" : "Mute microphone");
 				if (muted && this.micFill) {
-					this.micFill.setCssProps({ width: "0%" });
+					this.micFill.setCssStyles({ width: `${0}%` });
 				}
 			}
 		}
@@ -359,7 +359,7 @@ class RecordingBar {
 				putIcon(this.sysIconEl, muted ? "volume-x" : "monitor-speaker");
 				this.sysIconEl.setAttr("aria-label", muted ? "Unmute system audio" : "Mute system audio");
 				if (muted && this.sysFill) {
-					this.sysFill.setCssProps({ width: "0%" });
+					this.sysFill.setCssStyles({ width: `${0}%` });
 				}
 			}
 		}
@@ -373,8 +373,8 @@ class RecordingBar {
 		this.history.copyWithin(0, 1);
 		this.history[WAVE_BARS - 1] = Math.min(1, level);
 		const curve = (v: number) => `${Math.round(Math.min(1, Math.pow(Math.max(0, v), 0.5)) * 100)}%`;
-		if (this.micFill) this.micFill.setCssProps({ width: session?.isMicMuted ? "0%" : curve(mic) });
-		if (this.sysFill) this.sysFill.setCssProps({ width: session?.isSysMuted ? "0%" : curve(sys) });
+		if (this.micFill) this.micFill.setCssStyles({ width: session?.isMicMuted ? `${0}%` : curve(mic) });
+		if (this.sysFill) this.sysFill.setCssStyles({ width: session?.isSysMuted ? `${0}%` : curve(sys) });
 		if (!this.drawPending) {
 			this.drawPending = true;
 			window.requestAnimationFrame(() => {

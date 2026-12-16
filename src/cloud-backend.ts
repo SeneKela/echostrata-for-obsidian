@@ -70,7 +70,7 @@ function getSecretStorage(app?: App): { getSecret: (id: string) => string | null
 
 	const globalApp = typeof window !== "undefined"
 		? (window as unknown as { app?: { secretStorage?: { getSecret?: (id: string) => string | null; setSecret?: (id: string, val: string) => void } } })?.app
-		: (globalThis as unknown as { app?: { secretStorage?: { getSecret?: (id: string) => string | null; setSecret?: (id: string, val: string) => void } } })?.app;
+		: undefined;
 
 	return (globalApp?.secretStorage as { getSecret: (id: string) => string | null; setSecret: (id: string, val: string) => void }) ?? null;
 }
@@ -152,11 +152,13 @@ export function resolveCloudApiKey(app?: App): string | null {
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	let timer: number | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error("Cloud AI request timed out. Try again or switch to Ollama.")), ms);
+		timer = window.setTimeout(() => reject(new Error("Cloud AI request timed out. Try again or switch to Ollama.")), ms);
 	});
-	return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+	return Promise.race([p, timeout]).finally(() => {
+		if (timer !== undefined) window.clearTimeout(timer);
+	});
 }
 
 interface CloudCompletion {

@@ -563,7 +563,7 @@ export class SetupModal extends Modal {
 			const icon = r.createDiv({ cls: "nrt-setup-icon" });
 			if (row.status === "working") {
 				const sp = icon.createSpan({ cls: "nrt-spinner" });
-				sp.setCssProps({ "animation-delay": `-${Date.now() % 700}ms` });
+				sp.setCssStyles({ animationDelay: `-${Date.now() % 700}ms` });
 			} else {
 				setIcon(icon, row.status === "ok" ? "check-circle-2" : row.status === "missing" ? "circle-dashed" : "minus-circle");
 			}
@@ -617,8 +617,8 @@ export class SetupModal extends Modal {
 			if (row.status === "working") {
 				const track = body.createDiv({ cls: "nrt-track" + (row.progress == null ? " nrt-indeterminate" : "") });
 				const fill = track.createDiv({ cls: "nrt-fill" });
-				if (row.progress == null) fill.setCssProps({ "animation-delay": `-${Date.now() % 1100}ms` });
-				if (row.progress != null) fill.setCssProps({ width: `${Math.round(row.progress * 100)}%` });
+				if (row.progress == null) fill.setCssStyles({ animationDelay: `-${Date.now() % 1100}ms` });
+				if (row.progress != null) fill.setCssStyles({ width: `${Math.round(row.progress * 100)}%` });
 			}
 			if (row.log) body.createDiv({ cls: "nrt-setup-log", text: row.log });
 			if (row.actions?.length) {

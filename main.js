@@ -436,7 +436,7 @@ function getSecretStorage(app) {
   var _a;
   const explicit = app == null ? void 0 : app.secretStorage;
   if (explicit) return explicit;
-  const globalApp = typeof window !== "undefined" ? window == null ? void 0 : window.app : globalThis == null ? void 0 : globalThis.app;
+  const globalApp = typeof window !== "undefined" ? window == null ? void 0 : window.app : void 0;
   return (_a = globalApp == null ? void 0 : globalApp.secretStorage) != null ? _a : null;
 }
 function isSecretStorageAvailable(app) {
@@ -505,9 +505,11 @@ function resolveCloudApiKey(app) {
 function withTimeout(p, ms) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Cloud AI request timed out. Try again or switch to Ollama.")), ms);
+    timer = window.setTimeout(() => reject(new Error("Cloud AI request timed out. Try again or switch to Ollama.")), ms);
   });
-  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([p, timeout]).finally(() => {
+    if (timer !== void 0) window.clearTimeout(timer);
+  });
 }
 function httpError(status, endpoint, errorJson) {
   const errObj = errorJson == null ? void 0 : errorJson.error;
@@ -3026,7 +3028,7 @@ var RecordingBar = class {
     const job = this.plugin.jobs.find((j) => j.file.path === this.path);
     if (job && this.progressText) {
       this.progressText.setText(job.phase === "transcribing" ? `${job.message} ${job.progress}%` : job.message);
-      if (this.progressFill && job.phase === "transcribing") this.progressFill.setCssProps({ width: `${job.progress}%` });
+      if (this.progressFill && job.phase === "transcribing") this.progressFill.setCssStyles({ width: `${job.progress}%` });
     }
   }
   updateMuteState(force = false) {
@@ -3042,7 +3044,7 @@ var RecordingBar = class {
         putIcon(this.micIconEl, muted ? "mic-off" : "mic");
         this.micIconEl.setAttr("aria-label", muted ? "Unmute microphone" : "Mute microphone");
         if (muted && this.micFill) {
-          this.micFill.setCssProps({ width: "0%" });
+          this.micFill.setCssStyles({ width: `${0}%` });
         }
       }
     }
@@ -3055,7 +3057,7 @@ var RecordingBar = class {
         putIcon(this.sysIconEl, muted ? "volume-x" : "monitor-speaker");
         this.sysIconEl.setAttr("aria-label", muted ? "Unmute system audio" : "Mute system audio");
         if (muted && this.sysFill) {
-          this.sysFill.setCssProps({ width: "0%" });
+          this.sysFill.setCssStyles({ width: `${0}%` });
         }
       }
     }
@@ -3069,8 +3071,8 @@ var RecordingBar = class {
     this.history.copyWithin(0, 1);
     this.history[WAVE_BARS - 1] = Math.min(1, level);
     const curve = (v) => `${Math.round(Math.min(1, Math.pow(Math.max(0, v), 0.5)) * 100)}%`;
-    if (this.micFill) this.micFill.setCssProps({ width: (session == null ? void 0 : session.isMicMuted) ? "0%" : curve(mic) });
-    if (this.sysFill) this.sysFill.setCssProps({ width: (session == null ? void 0 : session.isSysMuted) ? "0%" : curve(sys) });
+    if (this.micFill) this.micFill.setCssStyles({ width: (session == null ? void 0 : session.isMicMuted) ? `${0}%` : curve(mic) });
+    if (this.sysFill) this.sysFill.setCssStyles({ width: (session == null ? void 0 : session.isSysMuted) ? `${0}%` : curve(sys) });
     if (!this.drawPending) {
       this.drawPending = true;
       window.requestAnimationFrame(() => {
@@ -3577,7 +3579,7 @@ var SetupModal = class extends import_obsidian8.Modal {
       const icon = r.createDiv({ cls: "nrt-setup-icon" });
       if (row.status === "working") {
         const sp = icon.createSpan({ cls: "nrt-spinner" });
-        sp.setCssProps({ "animation-delay": `-${Date.now() % 700}ms` });
+        sp.setCssStyles({ animationDelay: `-${Date.now() % 700}ms` });
       } else {
         (0, import_obsidian8.setIcon)(icon, row.status === "ok" ? "check-circle-2" : row.status === "missing" ? "circle-dashed" : "minus-circle");
       }
@@ -3627,8 +3629,8 @@ var SetupModal = class extends import_obsidian8.Modal {
       if (row.status === "working") {
         const track = body.createDiv({ cls: "nrt-track" + (row.progress == null ? " nrt-indeterminate" : "") });
         const fill = track.createDiv({ cls: "nrt-fill" });
-        if (row.progress == null) fill.setCssProps({ "animation-delay": `-${Date.now() % 1100}ms` });
-        if (row.progress != null) fill.setCssProps({ width: `${Math.round(row.progress * 100)}%` });
+        if (row.progress == null) fill.setCssStyles({ animationDelay: `-${Date.now() % 1100}ms` });
+        if (row.progress != null) fill.setCssStyles({ width: `${Math.round(row.progress * 100)}%` });
       }
       if (row.log) body.createDiv({ cls: "nrt-setup-log", text: row.log });
       if ((_c = row.actions) == null ? void 0 : _c.length) {
