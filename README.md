@@ -30,8 +30,8 @@ Meeting tools upload your conversations to someone else's servers. Echostrata do
 - **Mic + system audio.** Captures your voice *and* what your Mac plays: Zoom, Teams, Meet, a browser tab, a video.
 - **Directly within Obsidian.** Click record in a note. The audio, transcript and summary land in that same note.
 - **Knows who spoke.** Your mic and the system audio are recorded on separate channels, so lines are labelled **Me** and **Others** without any speaker-recognition model.
-- **Summaries that fit the conversation.** A local model writes a title, summary and to-do checkboxes. Six built-in [summary templates](#summary-templates) cover meetings, 1:1s, client calls, lectures, user interviews and voice memos — or define your own custom templates with a name, purpose and prompt.
-- **Nothing leaves your Mac.** Transcription runs on [whisper.cpp](https://github.com/ggerganov/whisper.cpp), summaries on [Ollama](https://ollama.com). No account, no API key, no subscription, no cloud.
+- **Summaries that fit the conversation.** A model writes a title, summary and to-do checkboxes — locally with [Ollama](https://ollama.com) or with any third-party AI provider (OpenRouter, OpenAI, Groq, DeepSeek). Six built-in [summary templates](#summary-templates) cover meetings, 1:1s, client calls, lectures, user interviews and voice memos — or define your own custom templates with a name, purpose and prompt.
+- **Local-first transcription.** Audio never leaves your Mac. Transcription runs locally on [whisper.cpp](https://github.com/ggerganov/whisper.cpp).
 
 ## What you get in your note
 
@@ -67,7 +67,7 @@ The transcript is folded by default so the summary stays on top.
 | **Live note updates** | A "Recording…" placeholder appears where your cursor is. It becomes "Transcribing…", then the final result. |
 | **Built-in system audio** | Uses Apple's ScreenCaptureKit. No virtual audio driver, no Multi-Output Device, and your volume keys keep working. |
 | **Speaker labels** | Me / Others, with names you can change. Silent channels are skipped automatically. |
-| **Local summaries** | Choose any model installed in Ollama from a dropdown. |
+| **Local or Cloud summaries** | Run summaries locally with Ollama, or connect any third-party provider/router (OpenRouter, OpenAI, Groq, DeepSeek) with automatic Ollama fallback. |
 | **Custom templates** | Write your own summary template — give it a name, a "use for" description and a prompt. Custom templates appear alongside built-in ones in the template picker. |
 | **Guided setup** | A setup assistant checks and installs everything without opening Terminal. |
 | **Long sessions** | Audio is written to disk as it records, and your Mac is kept awake while recording and transcribing. |
@@ -79,8 +79,8 @@ The transcript is folded by default so the summary stays on top.
 - **Obsidian 1.5.7+**, desktop.
 - **[Homebrew](https://brew.sh)**, used to install whisper.cpp.
 - **Xcode Command Line Tools**, used to build the small system-audio helper once. They're already installed if you have Homebrew.
-- **[Ollama](https://ollama.com/download)**, *optional*, for summaries.
-- About **0.6 GB** of disk for the default speech model, plus **2.6 GB** if you add `qwen3:4b` for summaries.
+- **[Ollama](https://ollama.com/download)** or a **third-party AI API key** (OpenRouter, OpenAI, Groq, etc.), *optional*, for summaries.
+- About **0.6 GB** of disk for the default speech model, plus **2.6 GB** if you add `qwen3:4b` for local summaries.
 
 ## Installation
 
@@ -105,7 +105,7 @@ The **setup assistant** opens the first time you enable the plugin. You can reop
 | **Built-in system audio** | Click **Prepare** to build a small local helper (one time, about 30 s). |
 | **Speech engine** | Installs `whisper-cpp` with Homebrew. It uses the Apple Silicon GPU. |
 | **Speech model** | Downloads the default model (*Large v3 Turbo q5*, ~570 MB, multilingual). |
-| **Summaries (Ollama)** | Optional. Pick an installed model, or download `qwen3:4b` / `qwen3:8b` with one click. |
+| **Summaries (Ollama / Cloud AI)** | Optional. Pick a local Ollama model, or choose Cloud AI and enter your API key (OpenRouter, OpenAI, Groq, DeepSeek). |
 
 **First recording:** macOS asks to allow Obsidian under **Privacy & Security → Screen & System Audio Recording**. Allow it, then **quit and reopen Obsidian**. The permission only takes effect after a restart.
 
@@ -162,6 +162,13 @@ The template is chosen in this order, most specific first:
 
 `qwen3:4b` handles every template. `qwen3:8b` gives noticeably better Client call and User interview results. If the model returns invalid JSON, Echostrata retries once. If that fails too, the transcript is still written, without a summary.
 
+### Summary provider: Ollama or Cloud AI
+
+Choose your provider in **Settings → Summary** (or the setup assistant):
+
+- **Ollama (Local):** 100% offline, free, and private. Pick any installed model.
+- **Cloud AI / Router:** Connect OpenRouter, OpenAI, Groq, DeepSeek, or any OpenAI-compatible endpoint. API keys are stored in Obsidian's secure secret storage. If the cloud provider fails, Echostrata falls back to Ollama automatically.
+
 ## Settings
 
 | Section | Setting | Default |
@@ -184,6 +191,11 @@ The template is chosen in this order, most specific first:
 | **Summary** | Generate a summary | On |
 | | Summary template | Meeting |
 | | Custom templates | Add / edit / delete your own templates |
+| | Summary provider | Ollama (Local) or Cloud AI (OpenRouter, OpenAI, Groq, etc.) |
+| | Provider preset | OpenRouter / OpenAI / Groq / DeepSeek / Custom |
+| | API key | Stored securely in Obsidian's secret storage |
+| | Base URL | `https://openrouter.ai/api/v1` (customizable) |
+| | Model name | `openai/gpt-4o-mini` (customizable) |
 | | Ollama URL | `http://127.0.0.1:11434` |
 | | Ollama model | Dropdown of your installed models |
 | **Other** | Keep Mac awake | On |
@@ -203,8 +215,8 @@ Echostrata is built so that **everything that should stay private, stays private
 
 - **Recording** happens inside Obsidian. Audio files are saved in your vault, next to your notes.
 - **Transcription** runs on your Mac with whisper.cpp. No audio is uploaded anywhere.
-- **Summaries** run on your Mac with Ollama, which listens on `127.0.0.1` by default. Your transcript never goes to a remote AI service.
-- **No telemetry.** No analytics, no account, no API keys.
+- **Summaries** run on your Mac by default with Ollama (`127.0.0.1`). If you choose Cloud AI, transcripts are sent securely over HTTPS to your chosen provider (e.g. OpenRouter, OpenAI).
+- **No telemetry.** No analytics or tracking.
 - **Temporary files** (separate mic, system and mixed WAV tracks) are written to your system's temp folder and deleted when processing finishes.
 
 **The only network traffic is the one-time setup downloads you trigger yourself:**

@@ -300,7 +300,6 @@ body.theme-dark {
 
 /* Dropdowns & text fields: white, light-grey border, blue focus — Figma inputs */
 .nrt-settings select.dropdown,
-.nrt-settings input[type="text"],
 .nrt-setup select.dropdown {
 	height: 32px;
 	border-radius: 5px;
@@ -310,13 +309,35 @@ body.theme-dark {
 	background-color: var(--nrt-panel);
 	border: 1px solid var(--nrt-line);
 	box-shadow: none;
+	padding: 0 28px 0 10px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	overflow: hidden;
 }
 .nrt-settings select.dropdown:hover,
-.nrt-settings input[type="text"]:hover,
 .nrt-setup select.dropdown:hover { border-color: var(--nrt-faint); }
 .nrt-settings select.dropdown:focus,
-.nrt-settings input[type="text"]:focus,
 .nrt-setup select.dropdown:focus { border-color: var(--nrt-blue); box-shadow: 0 0 0 1px var(--nrt-blue); outline: none; }
+
+.nrt-settings input[type="text"],
+.nrt-setup input[type="text"],
+.nrt-setup input[type="password"] {
+	height: 32px;
+	border-radius: 5px;
+	font-family: var(--nrt-font);
+	font-size: 12px;
+	color: var(--nrt-text);
+	background-color: var(--nrt-panel);
+	border: 1px solid var(--nrt-line);
+	box-shadow: none;
+	padding: 0 10px;
+}
+.nrt-settings input[type="text"]:hover,
+.nrt-setup input[type="text"]:hover,
+.nrt-setup input[type="password"]:hover { border-color: var(--nrt-faint); }
+.nrt-settings input[type="text"]:focus,
+.nrt-setup input[type="text"]:focus,
+.nrt-setup input[type="password"]:focus { border-color: var(--nrt-blue); box-shadow: 0 0 0 1px var(--nrt-blue); outline: none; }
 
 /* Buttons & dropdowns — Figma flavour (higher specificity than the theme's button rule) */
 .nrt-settings .setting-item-control button:not(.clickable-icon),
@@ -360,10 +381,102 @@ textarea.nrt-prompt {
 textarea.nrt-prompt:focus { border-color: var(--nrt-blue); box-shadow: 0 0 0 1px var(--nrt-blue); outline: none; }
 
 
+/* ---------- summary provider ---------- */
+.nrt-settings .nrt-provider { margin: 4px 0 8px; }
+.nrt-setup .nrt-provider { margin-top: 12px; }
+.nrt-settings .nrt-seg,
+.nrt-setup .nrt-seg {
+	display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px;
+}
+.nrt-settings .nrt-seg button.nrt-seg-item,
+.nrt-setup .modal-content button.nrt-seg-item {
+	display: flex; align-items: center; justify-content: flex-start; gap: 12px; height: auto; padding: 12px 14px;
+	text-align: left; cursor: pointer;
+	background: var(--nrt-panel); color: var(--nrt-text);
+	border: 1px solid var(--nrt-line); border-radius: 10px; box-shadow: none;
+	transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
+}
+.nrt-settings .nrt-seg button.nrt-seg-item:hover,
+.nrt-setup .modal-content button.nrt-seg-item:hover { border-color: var(--nrt-faint); background: var(--nrt-panel); }
+.nrt-settings .nrt-seg button.nrt-seg-item.is-active,
+.nrt-setup .modal-content button.nrt-seg-item.is-active {
+	border-color: var(--nrt-blue); box-shadow: 0 0 0 1px var(--nrt-blue);
+}
+.nrt-settings .nrt-seg button.nrt-seg-item:focus-visible,
+.nrt-setup .modal-content button.nrt-seg-item:focus-visible { box-shadow: 0 0 0 2px var(--nrt-blue); }
+.nrt-seg-icon {
+	display: inline-flex; align-items: center; justify-content: center; flex: none;
+	width: 32px; height: 32px; border-radius: 8px;
+	background: var(--nrt-panel-2); color: var(--nrt-muted);
+}
+.nrt-seg-icon svg { width: 16px; height: 16px; }
+.nrt-seg-item.is-active .nrt-seg-icon { background: var(--nrt-blue); color: #fff; }
+.nrt-seg-text {
+	display: flex; flex-direction: column; align-items: flex-start; justify-content: center; text-align: left;
+	min-width: 0; flex: 1 1 auto;
+}
+.nrt-seg-title { font-size: 13px; font-weight: 600; line-height: 18px; text-align: left; }
+.nrt-seg-sub { font-size: 11px; line-height: 15px; color: var(--nrt-muted); text-align: left; }
+
+.nrt-callout {
+	display: flex; gap: 8px; align-items: flex-start;
+	margin-bottom: 12px; padding: 10px 12px; border-radius: 8px;
+	background: var(--nrt-panel-2); color: var(--nrt-muted);
+	font-size: 12px; line-height: 17px;
+}
+.nrt-callout-icon { display: inline-flex; flex: none; padding-top: 1px; }
+.nrt-callout-icon svg { width: 14px; height: 14px; }
+
+/* One bordered group; fields become divided rows instead of separate cards */
+.nrt-settings .nrt-group {
+	border: 1px solid var(--nrt-line); border-radius: 10px; background: var(--nrt-panel); overflow: hidden;
+}
+.nrt-settings .nrt-group .setting-item:not(.setting-item-heading) {
+	border: none; border-radius: 0; margin: 0; background: transparent;
+}
+.nrt-settings .nrt-group .setting-item + .setting-item,
+.nrt-settings .nrt-group > div + .setting-item,
+.nrt-settings .nrt-group > .setting-item + div > .setting-item,
+.nrt-settings .nrt-group > div > .setting-item {
+	border-top: 1px solid var(--nrt-line);
+}
+.nrt-settings .nrt-group > div:first-child > .setting-item:first-child { border-top: none; }
+.nrt-settings .nrt-group input[type="text"],
+.nrt-settings .nrt-group input[type="password"] { width: 220px; }
+.nrt-settings .nrt-group input[type="password"] {
+	height: 32px; border-radius: 5px; font-size: 12px; background-color: var(--nrt-panel);
+	border: 1px solid var(--nrt-line); box-shadow: none;
+}
+.nrt-settings .nrt-group input[type="password"]:focus { border-color: var(--nrt-blue); box-shadow: 0 0 0 1px var(--nrt-blue); outline: none; }
+
+.nrt-pill {
+	display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px;
+	font-size: 10px; font-weight: 600; line-height: 16px; vertical-align: 1px;
+}
+.nrt-pill.is-ok { color: var(--nrt-green); background: rgba(20, 174, 92, 0.14); }
+.nrt-pill.is-warn { color: var(--nrt-orange); background: rgba(255, 166, 41, 0.16); }
+
+/* Setup modal: settings-style field group (label left, controls right) */
+.nrt-setup-group { border: 1px solid var(--nrt-line); border-radius: 10px; background: var(--nrt-panel); overflow: hidden; }
+.nrt-setup-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; }
+.nrt-setup-field + .nrt-setup-field { border-top: 1px solid var(--nrt-line); }
+.nrt-setup-field-info { flex: 1 1 auto; min-width: 0; }
+.nrt-setup-field-name { font-size: 12px; font-weight: 500; color: var(--nrt-text); }
+.nrt-setup-field-desc { font-size: 11px; line-height: 16px; color: var(--nrt-muted); margin-top: 2px; }
+.nrt-setup-field-control { display: flex; align-items: center; gap: 8px; flex: none; max-width: 60%; }
+.nrt-setup-field-control input[type="text"],
+.nrt-setup-field-control input[type="password"] { width: 200px; }
+.nrt-setup-field-control select.dropdown { min-width: 0; max-width: 260px; }
+.nrt-setup .modal-content .nrt-setup-field-control button { flex: none; white-space: nowrap; }
+
+@media (max-width: 520px) {
+	.nrt-settings .nrt-seg,
+	.nrt-setup .nrt-seg { grid-template-columns: 1fr; }
+}
 
 /* ---------- setup modal ---------- */
 .modal.nrt-setup {
-	width: min(580px, 92vw);
+	width: min(696px, 92vw);
 	padding: 0;
 	border-radius: 13px;
 	background: var(--nrt-panel);
@@ -402,6 +515,9 @@ textarea.nrt-prompt:focus { border-color: var(--nrt-blue); box-shadow: 0 0 0 1px
 .nrt-setup-picker { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .nrt-setup-picker-label { font-size: 11px; color: var(--nrt-muted); flex: none; }
 .nrt-setup-picker select.dropdown { flex: 1; min-width: 0; max-width: 100%; }
+.nrt-setup-input-group { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.nrt-setup-input-group input { flex: 1; min-width: 0; }
+.nrt-setup-input-group button { flex: none; }
 .nrt-setup-row .nrt-track { margin-top: 8px; }
 .nrt-setup-log {
 	font-family: "SF Mono", var(--font-monospace); font-size: 10px; color: var(--nrt-muted);
@@ -425,4 +541,11 @@ textarea.nrt-prompt:focus { border-color: var(--nrt-blue); box-shadow: 0 0 0 1px
 /* Style abstract callouts (summary) to use IBM Blue */
 .callout[data-callout="abstract"] {
 	--callout-color: 15, 98, 254; /* IBM Blue 60 (RGB), producing IBM Blue 10 background */
+}
+
+/* Setup modal: spinner matches the 16px status icons and is centred in the same box */
+.nrt-setup-icon .nrt-spinner {
+	width: 14px; height: 14px; margin: 1px;
+	border-width: 2px;
+	box-sizing: border-box;
 }

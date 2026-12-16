@@ -225,6 +225,14 @@ export default class NoteRecorderPlugin extends Plugin {
 			this.settings.settingsVersion = 2;
 			await this.saveSettings();
 		}
+		// v3: Third-party Cloud AI provider settings (OpenRouter, OpenAI, Groq, DeepSeek, etc.).
+		if ((data.settingsVersion ?? 1) < 3) {
+			if (!this.settings.summaryProvider) this.settings.summaryProvider = "ollama";
+			if (data.openaiBaseUrl && !this.settings.cloudBaseUrl) this.settings.cloudBaseUrl = data.openaiBaseUrl;
+			if (data.openaiModel && !this.settings.cloudModel) this.settings.cloudModel = data.openaiModel;
+			this.settings.settingsVersion = 3;
+			await this.saveSettings();
+		}
 	}
 
 	async saveSettings(): Promise<void> {

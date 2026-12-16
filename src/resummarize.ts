@@ -2,7 +2,7 @@ import { MarkdownView, Menu, Notice, TFile } from "obsidian";
 import type NoteRecorderPlugin from "./main";
 import { parseTranscript, replaceSummary } from "./note";
 import { isoDate } from "./session";
-import { summarize } from "./summarizer";
+import { createSummaryBackend, summarize } from "./summarizer";
 import { allTemplates, SummaryTemplate } from "./templates";
 import { TemplateModal } from "./template-modal";
 
@@ -24,8 +24,7 @@ async function buildSummary(plugin: NoteRecorderPlugin, md: string, title: strin
 	if (!tr) throw new Error(NO_TRANSCRIPT);
 	const s = plugin.settings;
 	const data = await summarize(
-		s.ollamaUrl,
-		s.ollamaModel,
+		createSummaryBackend(s, plugin.app),
 		template,
 		{ noteTitle: title, date, duration: tr.duration, speakers: tr.speakers || s.micSpeakerName },
 		tr.text,

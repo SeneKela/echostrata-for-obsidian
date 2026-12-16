@@ -1,10 +1,22 @@
-import { App, Modal, Platform, setIcon } from "obsidian";
+import { App, Modal, Notice, Platform, setIcon } from "obsidian";
 import * as fs from "fs";
 import type NoteRecorderPlugin from "./main";
 import { listAudioInputs, LOOPBACK_RE } from "./devices";
 import { downloadFile, findBrew, findWhisper, formatBytes, openApp, pickFile, postNdjson, run, runInTerminal } from "./system";
 import { getModel, modelPathFor, modelUrl } from "./transcriber";
-import { listOllamaModels, matchInstalled, modelLabel } from "./summarizer";
+import {
+	listOllamaModels,
+	matchInstalled,
+	modelLabel,
+	OllamaModel,
+	PROVIDER_PRESETS,
+	DEFAULT_CLOUD_BASE_URL,
+	DEFAULT_CLOUD_MODEL,
+	createCloudAiBackend,
+	hasCloudApiKey,
+	isSecretStorageAvailable,
+	setCloudSecret,
+} from "./summarizer";
 import { buildHelper, canBuildHelper, helperBuilt, nativeSupported, openScreenRecordingSettings } from "./native-audio";
 
 type Status = "ok" | "missing" | "optional" | "working";
@@ -15,6 +27,16 @@ interface Picker {
 	options: Array<{ value: string; label: string }>;
 	value: string;
 	onChange: (v: string) => void;
+	button?: { label: string; cta?: boolean; run: () => void };
+}
+
+interface InputField {
+	label?: string;
+	placeholder?: string;
+	type?: "text" | "password";
+	value?: string;
+	buttonLabel: string;
+	onSubmit: (val: string) => void;
 }
 
 interface Row {
@@ -22,17 +44,22 @@ interface Row {
 	title: string;
 	desc: string;
 	picker?: Picker;
+	pickers?: Picker[];
+	input?: InputField;
+	render?: (body: HTMLElement) => void;
 	actions?: Array<{ label: string; cta?: boolean; run: () => void }>;
 	progress?: number | null; // 0..1, null = indeterminate
 	log?: string;
 }
 
-const SUGGESTED = [
+const SUGGESTED_OLLAMA = [
 	{ name: "qwen3:4b", size: "~2.6 GB" },
 	{ name: "qwen3:8b", size: "~5.2 GB" },
 ];
 
-/** Guided, terminal-free setup (mirrors the "Install what is missing" flow of Lecture Transcriber). */
+const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
+
+/** Guided, terminal-free setup (mirrors the "Install what is missing" flow). */
 export class SetupModal extends Modal {
 	private rows: Record<string, Row> = {};
 	private listEl!: HTMLElement;
@@ -45,7 +72,10 @@ export class SetupModal extends Modal {
 	onOpen(): void {
 		this.modalEl.addClass("nrt-setup");
 		this.titleEl.setText("Note Recorder — setup");
-		this.contentEl.createEl("p", { cls: "nrt-setup-intro", text: "Everything runs locally on your Mac. Nothing is uploaded." });
+		this.contentEl.createEl("p", {
+			cls: "nrt-setup-intro",
+			text: "Everything runs locally on your Mac by default. Choose your audio sources and summary provider.",
+		});
 		this.listEl = this.contentEl.createDiv({ cls: "nrt-setup-list" });
 		const footer = this.contentEl.createDiv({ cls: "nrt-setup-footer" });
 		footer.createEl("button", { text: "Re-check" }).addEventListener("click", () => void this.check());
@@ -159,61 +189,280 @@ export class SetupModal extends Modal {
 				};
 		}
 
-		// 5. Ollama (optional) — pick any installed model, or download a suggested one
-		if (!this.busy.has("ollama")) this.rows.ollama = await this.ollamaRow();
+		// 5. Summary provider (Ollama or Cloud AI)
+		if (!this.busy.has("summary")) this.rows.summary = await this.summaryRow();
 
 		this.draw();
 	}
 
-	private async ollamaRow(): Promise<Row> {
+	private async summaryRow(): Promise<Row> {
 		const s = this.plugin.settings;
-		const title = "Summaries (Ollama)";
-		if (!s.summaryEnabled) return { status: "optional", title, desc: "Disabled in settings." };
-
-		const models = await listOllamaModels(s.ollamaUrl);
-		if (!models) {
-			return {
-				status: "optional",
-				title: `${title} — optional`,
-				desc: "Install and open Ollama to get a title, summary, key points and action items.",
-				actions: [{ label: "Get Ollama", run: () => window.open("https://ollama.com/download") }],
-			};
+		const isCloud = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+		const title = isCloud ? "Summaries (Cloud AI)" : "Summaries (Ollama)";
+		if (!s.summaryEnabled) {
+			return { status: "optional", title, desc: "Disabled in settings." };
 		}
 
-		const names = models.map((m) => m.name);
+		const models = isCloud ? null : await listOllamaModels(s.ollamaUrl);
+		const names = (models ?? []).map((m) => m.name);
 		const current = matchInstalled(names, s.ollamaModel);
-		const downloads = SUGGESTED.filter((m) => !matchInstalled(names, m.name)).map((m, i) => ({
-			label: `Download ${m.name} (${m.size})`,
-			cta: !models.length && i === 0,
-			run: () => void this.pullOllama(m.name),
-		}));
+		const keyStatus = hasCloudApiKey(this.plugin.app);
 
-		if (!models.length) {
-			return { status: "missing", title, desc: "Ollama is running but has no models yet. Download one:", actions: downloads };
+		let status: Status;
+		let desc: string;
+		if (isCloud) {
+			status = keyStatus.hasKey ? "ok" : "missing";
+			desc = keyStatus.hasKey
+				? "Ready. Summaries will be generated with your configured Cloud AI provider."
+				: "Cloud AI requires an API key (e.g. OpenRouter, OpenAI, Groq, DeepSeek).";
+		} else if (!models) {
+			status = "optional";
+			desc = "Ollama is not reachable. Install and open it for local summaries, or switch to Cloud AI.";
+		} else if (!models.length) {
+			status = "missing";
+			desc = "Ollama is running but has no models yet. Download one below, or switch to Cloud AI.";
+		} else if (current) {
+			status = "ok";
+			desc = `${models.length} model${models.length > 1 ? "s" : ""} installed. Choose which one writes your summaries.`;
+		} else {
+			status = "missing";
+			desc = `“${s.ollamaModel}” is not installed. Choose one of your installed models.`;
 		}
 
 		return {
-			status: current ? "ok" : "missing",
+			status,
 			title,
-			desc: current
-				? `${models.length} model${models.length > 1 ? "s" : ""} installed. Choose which one writes your summaries.`
-				: `“${s.ollamaModel}” is not installed. Choose one of your installed models:`,
-			picker: {
-				label: "Model",
-				placeholder: current ? undefined : "Choose a model…",
-				options: models.map((m) => ({ value: m.name, label: modelLabel(m) })),
-				value: current ?? "",
-				onChange: (v) => {
-					void (async () => {
-						s.ollamaModel = v;
-						await this.plugin.saveSettings();
-						this.rows.ollama = await this.ollamaRow();
-						this.draw();
-					})();
-				},
-			},
-			actions: downloads,
+			desc,
+			render: (body) => this.renderSummary(body, models, current),
 		};
+	}
+
+	private field(group: HTMLElement, name: string, desc: string): { control: HTMLElement; nameEl: HTMLElement } {
+		const f = group.createDiv({ cls: "nrt-setup-field" });
+		const info = f.createDiv({ cls: "nrt-setup-field-info" });
+		const nameEl = info.createDiv({ cls: "nrt-setup-field-name", text: name });
+		if (desc) info.createDiv({ cls: "nrt-setup-field-desc", text: desc });
+		return { control: f.createDiv({ cls: "nrt-setup-field-control" }), nameEl };
+	}
+
+	private renderSummary(body: HTMLElement, models: OllamaModel[] | null, current: string | null): void {
+		const s = this.plugin.settings;
+		const wrap = body.createDiv({ cls: "nrt-provider" });
+
+		const isCloudActive = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+
+		// Provider choice
+		const seg = wrap.createDiv({ cls: "nrt-seg", attr: { role: "radiogroup", "aria-label": "Summary provider" } });
+		const options: Array<{ id: "ollama" | "cloud"; title: string; sub: string; icon: string }> = [
+			{ id: "ollama", title: "Ollama", sub: "Local · private · free", icon: "laptop" },
+			{ id: "cloud", title: "Cloud AI", sub: "OpenRouter · OpenAI · Groq…", icon: "cloud" },
+		];
+		for (const o of options) {
+			const active = o.id === "cloud" ? isCloudActive : s.summaryProvider === "ollama";
+			const btn = seg.createEl("button", {
+				cls: "nrt-seg-item" + (active ? " is-active" : ""),
+				attr: { type: "button", role: "radio", "aria-checked": String(active) },
+			});
+			setIcon(btn.createSpan({ cls: "nrt-seg-icon" }), o.icon);
+			const text = btn.createDiv({ cls: "nrt-seg-text" });
+			text.createDiv({ cls: "nrt-seg-title", text: o.title });
+			text.createDiv({ cls: "nrt-seg-sub", text: o.sub });
+			btn.addEventListener("click", () => {
+				if (o.id === "cloud" && isCloudActive) return;
+				if (o.id === "ollama" && s.summaryProvider === "ollama") return;
+
+				s.summaryProvider = o.id;
+				void this.plugin.saveSettings().then(() => this.check());
+			});
+		}
+
+		if (isCloudActive) {
+			const note = wrap.createDiv({ cls: "nrt-callout" });
+			setIcon(note.createSpan({ cls: "nrt-callout-icon" }), "info");
+			note.createSpan({
+				text: "Transcripts are sent to your chosen AI provider (OpenRouter, OpenAI, Groq, DeepSeek…). If unreachable, Echostrata falls back to Ollama.",
+			});
+			this.renderCloudFields(wrap.createDiv({ cls: "nrt-setup-group" }));
+		} else {
+			this.renderOllamaFields(wrap.createDiv({ cls: "nrt-setup-group" }), models, current);
+		}
+	}
+
+	private renderOllamaFields(group: HTMLElement, models: OllamaModel[] | null, current: string | null): void {
+		const s = this.plugin.settings;
+
+		const url = this.field(group, "Ollama URL", "The model list refreshes when you leave this field.");
+		const urlInput = url.control.createEl("input", { attr: { type: "text", placeholder: DEFAULT_OLLAMA_URL } });
+		urlInput.value = s.ollamaUrl;
+		urlInput.addEventListener("change", () => {
+			s.ollamaUrl = urlInput.value.trim() || DEFAULT_OLLAMA_URL;
+			void this.plugin.saveSettings().then(() => this.check());
+		});
+
+		const refresh = (c: HTMLElement) => {
+			const b = c.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "Refresh model list" } });
+			setIcon(b, "refresh-cw");
+			b.addEventListener("click", () => void this.check());
+		};
+
+		if (models && models.length) {
+			const f = this.field(group, "Ollama model", `${models.length} model${models.length > 1 ? "s" : ""} installed in Ollama.`);
+			const sel = f.control.createEl("select", { cls: "dropdown" });
+			if (!current) {
+				const o = sel.createEl("option", { text: "Choose a model…" });
+				o.value = "";
+				o.disabled = true;
+			}
+			for (const m of models) sel.createEl("option", { text: modelLabel(m) }).value = m.name;
+			sel.value = current ?? "";
+			sel.addEventListener("change", () => {
+				if (!sel.value) return;
+				s.ollamaModel = sel.value;
+				void this.plugin.saveSettings().then(() => this.check());
+			});
+			refresh(f.control);
+		} else if (models) {
+			const f = this.field(group, "Ollama model", "Ollama is running but has no models.");
+			SUGGESTED_OLLAMA.forEach((m, i) => {
+				f.control
+					.createEl("button", { text: `Download ${m.name} (${m.size})`, cls: i === 0 ? "mod-cta" : "" })
+					.addEventListener("click", () => void this.pullOllama(m.name));
+			});
+			refresh(f.control);
+		} else {
+			const f = this.field(group, "Ollama model", "Ollama is not reachable — start Ollama, then refresh.");
+			f.control.createEl("button", { text: "Get Ollama" }).addEventListener("click", () => window.open("https://ollama.com/download"));
+			refresh(f.control);
+		}
+	}
+
+	private renderCloudFields(group: HTMLElement): void {
+		const s = this.plugin.settings;
+		const app = this.plugin.app;
+		const keyStatus = hasCloudApiKey(app);
+
+		const currentPreset = PROVIDER_PRESETS.find((p) => p.baseUrl && s.cloudBaseUrl.includes(new URL(p.baseUrl).hostname)) ?? PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1];
+
+		// Preset selector
+		const presetField = this.field(group, "Provider preset", "Quickly fill settings for OpenRouter, OpenAI, Groq, etc.");
+		const presetSel = presetField.control.createEl("select", { cls: "dropdown" });
+		for (const p of PROVIDER_PRESETS) {
+			const opt = presetSel.createEl("option", { text: p.name });
+			opt.value = p.id;
+		}
+		presetSel.value = currentPreset.id;
+		presetSel.addEventListener("change", () => {
+			const chosen = PROVIDER_PRESETS.find((p) => p.id === presetSel.value);
+			if (chosen && chosen.id !== "custom") {
+				s.cloudBaseUrl = chosen.baseUrl;
+				if (chosen.defaultModel) s.cloudModel = chosen.defaultModel;
+				void this.plugin.saveSettings().then(() => this.check());
+			}
+		});
+
+		// API Key
+		const key = this.field(group, "API key", "");
+		const pill = key.nameEl.createSpan({ cls: "nrt-pill" });
+		pill.setText(keyStatus.hasKey ? "Configured" : "Not set");
+		pill.addClass(keyStatus.hasKey ? "is-ok" : "is-warn");
+		const keyDesc = key.nameEl.parentElement!.createDiv({ cls: "nrt-setup-field-desc" });
+
+		if (isSecretStorageAvailable(app)) {
+			keyDesc.setText(
+				keyStatus.source === "secret"
+					? "Stored in Obsidian's secret storage."
+					: keyStatus.source === "env"
+						? `Using ${keyStatus.envName || "API key"} from environment. Enter a key to store in Obsidian instead.`
+						: "Stored in Obsidian's secret storage.",
+			);
+			const input = key.control.createEl("input", {
+				attr: { type: "password", placeholder: keyStatus.hasKey ? "••••••••••••" : currentPreset.placeholderKey || "Paste API key…" },
+			});
+			const commit = () => {
+				const v = input.value.trim();
+				if (!v) {
+					if (!keyStatus.hasKey) new Notice("Please enter an API key first.");
+					return;
+				}
+				setCloudSecret(app, v);
+				new Notice("API key saved to Obsidian secret storage.");
+				void this.check();
+			};
+			input.addEventListener("keydown", (e) => {
+				if (e.key === "Enter") commit();
+			});
+			key.control
+				.createEl("button", { text: keyStatus.source === "secret" ? "Update" : "Save key", cls: "mod-cta" })
+				.addEventListener("click", commit);
+			if (keyStatus.source === "secret") {
+				const rm = key.control.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "Remove stored API key" } });
+				setIcon(rm, "trash");
+				rm.addEventListener("click", () => {
+					setCloudSecret(app, "");
+					new Notice("API key removed from Obsidian secret storage.");
+					void this.check();
+				});
+			}
+		} else {
+			keyDesc.setText(
+				keyStatus.hasKey
+					? `Using ${keyStatus.envName || "API key"} from the environment.`
+					: "Secret storage is unavailable in this Obsidian version. Set OPENROUTER_API_KEY or OPENAI_API_KEY in your shell environment (~/.zshrc or ~/.bashrc).",
+			);
+		}
+
+		// Base URL
+		const base = this.field(group, "Base URL", "API endpoint (e.g. OpenRouter, OpenAI, Groq).");
+		const baseInput = base.control.createEl("input", { attr: { type: "text", placeholder: DEFAULT_CLOUD_BASE_URL } });
+		baseInput.value = s.cloudBaseUrl;
+		baseInput.addEventListener("change", () => {
+			s.cloudBaseUrl = baseInput.value.trim() || DEFAULT_CLOUD_BASE_URL;
+			void this.plugin.saveSettings();
+		});
+
+		// Model name
+		const modelField = this.field(group, "Model name", "Model identifier (e.g. openai/gpt-4o-mini, anthropic/claude-3.5-sonnet).");
+		const modelInput = modelField.control.createEl("input", {
+			attr: { type: "text", placeholder: DEFAULT_CLOUD_MODEL },
+		});
+		modelInput.value = s.cloudModel;
+		modelInput.addEventListener("change", () => {
+			s.cloudModel = modelInput.value.trim() || DEFAULT_CLOUD_MODEL;
+			void this.plugin.saveSettings();
+		});
+
+		// Connection test
+		const conn = this.field(group, "Connection", "Sends a test request to verify credentials.");
+		conn.control.createEl("button", { text: "Test connection" }).addEventListener("click", () => void this.testCloudConnection());
+	}
+
+	private async testCloudConnection(): Promise<void> {
+		const s = this.plugin.settings;
+		this.busy.add("summary");
+		const row: Row = {
+			status: "working",
+			title: "Summaries (Cloud AI)",
+			desc: "Testing connection to Cloud AI provider…",
+			progress: null,
+		};
+		this.rows.summary = row;
+		this.draw();
+		try {
+			const backend = createCloudAiBackend({
+				model: s.cloudModel || DEFAULT_CLOUD_MODEL,
+				baseUrl: s.cloudBaseUrl || DEFAULT_CLOUD_BASE_URL,
+				app: this.plugin.app,
+			});
+			await backend.complete("You are a test assistant.", "Respond with: {\"status\": \"ok\"}");
+			new Notice("Cloud AI connection test succeeded.");
+		} catch (e) {
+			const msg = (e as Error).message;
+			row.log = `Connection failed: ${msg}`;
+			new Notice(`Connection test failed: ${msg}`, 12000);
+		} finally {
+			this.busy.delete("summary");
+			await this.check();
+		}
 	}
 
 	private async buildNative(): Promise<void> {
@@ -275,9 +524,9 @@ export class SetupModal extends Modal {
 	}
 
 	private async pullOllama(name: string): Promise<void> {
-		this.busy.add("ollama");
+		this.busy.add("summary");
 		const row: Row = { status: "working", title: "Summaries (Ollama)", desc: `Downloading ${name}…`, progress: null };
-		this.rows.ollama = row;
+		this.rows.summary = row;
 		this.draw();
 		try {
 			await postNdjson<{ total?: number; completed?: number; status?: string }>(`${this.plugin.settings.ollamaUrl.replace(/\/$/, "")}/api/pull`, { model: name, stream: true }, (o) => {
@@ -290,7 +539,7 @@ export class SetupModal extends Modal {
 		} catch (e) {
 			row.log = `Failed: ${(e as Error).message}`;
 		}
-		this.busy.delete("ollama");
+		this.busy.delete("summary");
 		await this.check();
 	}
 
@@ -312,14 +561,18 @@ export class SetupModal extends Modal {
 		for (const row of Object.values(this.rows)) {
 			const r = this.listEl.createDiv({ cls: `nrt-setup-row is-${row.status}` });
 			const icon = r.createDiv({ cls: "nrt-setup-icon" });
-			if (row.status === "working") icon.createSpan({ cls: "nrt-spinner" });
-			else setIcon(icon, row.status === "ok" ? "check-circle-2" : row.status === "missing" ? "circle-dashed" : "minus-circle");
+			if (row.status === "working") {
+				const sp = icon.createSpan({ cls: "nrt-spinner" });
+				sp.setCssProps({ "animation-delay": `-${Date.now() % 700}ms` });
+			} else {
+				setIcon(icon, row.status === "ok" ? "check-circle-2" : row.status === "missing" ? "circle-dashed" : "minus-circle");
+			}
 			const body = r.createDiv({ cls: "nrt-setup-body" });
 			body.createDiv({ cls: "nrt-setup-title", text: row.title });
 			body.createDiv({ cls: "nrt-setup-desc", text: row.desc });
 
-			if (row.picker) {
-				const p = row.picker;
+			const pickers = row.pickers ?? (row.picker ? [row.picker] : []);
+			for (const p of pickers) {
 				const wrap = body.createDiv({ cls: "nrt-setup-picker" });
 				wrap.createSpan({ cls: "nrt-setup-picker-label", text: p.label });
 				const sel = wrap.createEl("select", { cls: "dropdown" });
@@ -334,11 +587,37 @@ export class SetupModal extends Modal {
 				}
 				sel.value = p.value;
 				sel.addEventListener("change", () => sel.value && p.onChange(sel.value));
+				if (p.button) {
+					const pb = p.button;
+					wrap.createEl("button", { text: pb.label, cls: pb.cta ? "mod-cta" : "" }).addEventListener("click", pb.run);
+				}
+			}
+
+			row.render?.(body);
+
+			if (row.input) {
+				const inp = row.input;
+				const wrap = body.createDiv({ cls: "nrt-setup-input-group" });
+				if (inp.label) wrap.createSpan({ cls: "nrt-setup-picker-label", text: inp.label });
+				const inputEl = wrap.createEl("input", {
+					attr: { type: inp.type || "text", placeholder: inp.placeholder || "" },
+				});
+				if (inp.value) inputEl.value = inp.value;
+				const btn = wrap.createEl("button", { text: inp.buttonLabel, cls: "mod-cta" });
+				const submit = () => {
+					const v = inputEl.value.trim();
+					if (v) inp.onSubmit(v);
+				};
+				btn.addEventListener("click", submit);
+				inputEl.addEventListener("keydown", (e) => {
+					if (e.key === "Enter") submit();
+				});
 			}
 
 			if (row.status === "working") {
 				const track = body.createDiv({ cls: "nrt-track" + (row.progress == null ? " nrt-indeterminate" : "") });
 				const fill = track.createDiv({ cls: "nrt-fill" });
+				if (row.progress == null) fill.setCssProps({ "animation-delay": `-${Date.now() % 1100}ms` });
 				if (row.progress != null) fill.setCssProps({ width: `${Math.round(row.progress * 100)}%` });
 			}
 			if (row.log) body.createDiv({ cls: "nrt-setup-log", text: row.log });

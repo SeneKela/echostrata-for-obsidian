@@ -1,6 +1,23 @@
-import { requestUrl } from "obsidian";
-import { formatBytes } from "./system";
+import type { App } from "obsidian";
+import { Notice } from "obsidian";
+import { OllamaBackend } from "./ollama-backend";
+import { createCloudAiBackend } from "./cloud-backend";
+import type { RecorderSettings } from "./settings";
 import { BASE_PROMPT, SummaryTemplate } from "./templates";
+
+export { listOllamaModels, modelLabel, matchInstalled, OllamaBackend, type OllamaModel } from "./ollama-backend";
+export {
+	CloudAiBackend,
+	createCloudAiBackend,
+	hasCloudApiKey,
+	isSecretStorageAvailable,
+	resolveCloudApiKey,
+	setCloudSecret,
+	PROVIDER_PRESETS,
+	DEFAULT_CLOUD_BASE_URL,
+	DEFAULT_CLOUD_MODEL,
+	type ProviderPreset,
+} from "./cloud-backend";
 
 /** Context for the user message (`{{note_title}}`, `{{date}}`, `{{duration}}`, `{{speakers}}`). */
 export interface SummaryContext {
@@ -10,10 +27,9 @@ export interface SummaryContext {
 	speakers: string;
 }
 
-export interface OllamaModel {
-	name: string;
-	size: number; // bytes
-	parameterSize?: string; // e.g. "4.0B"
+/** A summary backend turns a `(system, user)` prompt pair into the model's raw text answer. */
+export interface SummaryBackend {
+	complete(system: string, user: string): Promise<string>;
 }
 
 const MAX_CHARS = 60000;
@@ -27,71 +43,84 @@ Transcript:
 ${transcript.length > MAX_CHARS ? transcript.slice(0, MAX_CHARS) + "\n[…transcript truncated: it was too long to include in full]" : transcript}
 """`;
 
-/** Returns every model installed in Ollama, or null when Ollama is not reachable. */
-export async function listOllamaModels(baseUrl: string): Promise<OllamaModel[] | null> {
-	try {
-		const res = await requestUrl({ url: `${baseUrl.replace(/\/$/, "")}/api/tags`, throw: false });
-		if (res.status !== 200) return null;
-		const json = res.json as { models?: Array<{ name?: string; model?: string; size?: number; details?: { parameter_size?: string } }> };
-		return (json.models ?? [])
-			.map((m): OllamaModel => ({
-				name: String(m.name ?? m.model),
-				size: Number(m.size ?? 0),
-				parameterSize: m.details?.parameter_size ? String(m.details.parameter_size) : undefined,
-			}))
-			.filter((m) => !!m.name)
-			.sort((a, b) => a.name.localeCompare(b.name));
-	} catch {
-		return null;
+/** Returns an Ollama backend for the given settings. */
+function ollamaBackend(s: RecorderSettings): SummaryBackend {
+	return new OllamaBackend(s.ollamaUrl, s.ollamaModel);
+}
+
+/**
+ * Selects the summary backend configured in the settings.
+ *
+ * When provider is "cloud" (or "openai") this returns a facade that:
+ *   1. Tries the Cloud AI backend first.
+ *   2. On any failure, falls back to Ollama and shows an Obsidian Notice.
+ *   3. If Ollama also fails, throws an error that includes both failure messages.
+ */
+export function createSummaryBackend(s: RecorderSettings, app?: App): SummaryBackend {
+	const isCloud = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+	if (!isCloud) {
+		return ollamaBackend(s);
 	}
+
+	// Build the Cloud backend eagerly so key/configuration errors surface immediately on first use.
+	let cloudBackend: SummaryBackend;
+	let cloudInitError: Error | null = null;
+	try {
+		cloudBackend = createCloudAiBackend({
+			model: s.cloudModel || s.openaiModel,
+			baseUrl: s.cloudBaseUrl || s.openaiBaseUrl,
+			app,
+		});
+	} catch (e) {
+		cloudInitError = e as Error;
+	}
+
+	const ollama = ollamaBackend(s);
+
+	return {
+		async complete(system: string, user: string): Promise<string> {
+			// If Cloud AI failed to initialise (e.g. missing API key), surface that error immediately.
+			if (cloudInitError) throw cloudInitError;
+
+			try {
+				return await cloudBackend.complete(system, user);
+			} catch (cloudErr) {
+				const cloudMsg = (cloudErr as Error).message ?? String(cloudErr);
+				console.error("[summarizer] Cloud AI backend failed, falling back to Ollama:", cloudMsg);
+				new Notice(
+					`⚠️ Cloud AI summary failed — falling back to Ollama.\nError: ${cloudMsg}`,
+					12000,
+				);
+
+				try {
+					return await ollama.complete(system, user);
+				} catch (ollamaErr) {
+					const ollamaMsg = (ollamaErr as Error).message ?? String(ollamaErr);
+					throw new Error(`Both Cloud AI and Ollama failed.\nCloud AI: ${cloudMsg}\nOllama: ${ollamaMsg}`);
+				}
+			}
+		},
+	};
 }
 
-/** "qwen3:8b  (8.2B · 5.20 GB)" */
-export function modelLabel(m: OllamaModel): string {
-	const meta = [m.parameterSize, m.size ? formatBytes(m.size) : ""].filter(Boolean).join(" · ");
-	return meta ? `${m.name}  (${meta})` : m.name;
-}
-
-/** Matches "llama3" to "llama3:latest" etc. Returns the installed name or null. */
-export function matchInstalled(names: string[], wanted: string): string | null {
-	if (names.includes(wanted)) return wanted;
-	if (!wanted.includes(":") && names.includes(`${wanted}:latest`)) return `${wanted}:latest`;
-	if (wanted.endsWith(":latest") && names.includes(wanted.slice(0, -7))) return wanted.slice(0, -7);
-	return null;
-}
-
-async function chat(baseUrl: string, model: string, system: string, user: string): Promise<Record<string, unknown>> {
-	const res = await requestUrl({
-		url: `${baseUrl.replace(/\/$/, "")}/api/chat`,
-		method: "POST",
-		contentType: "application/json",
-		body: JSON.stringify({
-			model,
-			messages: [
-				{ role: "system", content: system },
-				{ role: "user", content: user },
-			],
-			stream: false,
-			format: "json",
-			think: false,
-			options: { temperature: 0.2, num_ctx: 32768 },
-		}),
-		throw: false,
-	});
-	if (res.status !== 200) throw new Error(`Ollama returned HTTP ${res.status}`);
-	const raw = String((res.json as { message?: { content?: string } }).message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+/** Strips `<think>` blocks, extracts the outermost `{…}` and validates that it is a JSON object. */
+function parseObject(text: string): Record<string, unknown> {
+	const raw = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
 	const parsed = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)) as unknown;
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Model did not return a JSON object");
 	return parsed as Record<string, unknown>;
 }
 
+async function ask(backend: SummaryBackend, system: string, user: string): Promise<Record<string, unknown>> {
+	return parseObject(await backend.complete(system, user));
+}
+
 /**
  * Summarises a transcript with the given template and returns the model's JSON object.
- * Retries once if the model returns invalid JSON; throws if it fails again (HTTP errors are not retried).
+ * Retries once if the model returns invalid JSON; throws if it fails again (backend errors are not retried).
  */
 export async function summarize(
-	baseUrl: string,
-	model: string,
+	backend: SummaryBackend,
 	template: SummaryTemplate,
 	ctx: SummaryContext,
 	transcript: string,
@@ -99,9 +128,9 @@ export async function summarize(
 	const system = `${BASE_PROMPT}\n\n${template.prompt}`;
 	const user = userMessage(ctx, transcript);
 	try {
-		return await chat(baseUrl, model, system, user);
+		return await ask(backend, system, user);
 	} catch (e) {
 		if (!(e instanceof SyntaxError) && !String((e as Error).message).startsWith("Model did not")) throw e;
-		return chat(baseUrl, model, `${system}\n\n${RETRY_NOTE}`, user);
+		return ask(backend, `${system}\n\n${RETRY_NOTE}`, user);
 	}
 }

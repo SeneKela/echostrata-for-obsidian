@@ -1,8 +1,19 @@
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting, setIcon } from "obsidian";
 import type NoteRecorderPlugin from "./main";
 import { listAudioInputs, LOOPBACK_RE, resolveSystemDevice } from "./devices";
 import { WHISPER_MODELS } from "./transcriber";
-import { listOllamaModels, matchInstalled, modelLabel } from "./summarizer";
+import {
+	listOllamaModels,
+	matchInstalled,
+	modelLabel,
+	PROVIDER_PRESETS,
+	DEFAULT_CLOUD_BASE_URL,
+	DEFAULT_CLOUD_MODEL,
+	createCloudAiBackend,
+	hasCloudApiKey,
+	isSecretStorageAvailable,
+	setCloudSecret,
+} from "./summarizer";
 import { allTemplates, CustomTemplateDef, findTemplate, getTemplate, setCustomTemplates } from "./templates";
 import { TemplateEditModal } from "./template-modal";
 import {
@@ -30,8 +41,13 @@ export interface RecorderSettings {
 	summaryEnabled: boolean;
 	summaryTemplate: string; // id of a template in templates.ts
 	customTemplates: CustomTemplateDef[];
+	summaryProvider: "ollama" | "cloud" | "openai";
 	ollamaUrl: string;
 	ollamaModel: string;
+	cloudBaseUrl: string;
+	cloudModel: string;
+	openaiModel?: string;
+	openaiBaseUrl?: string;
 	keepAwake: boolean;
 	setupSeen: boolean;
 	settingsVersion: number;
@@ -57,11 +73,14 @@ export const DEFAULT_SETTINGS: RecorderSettings = {
 	summaryEnabled: true,
 	summaryTemplate: "meeting",
 	customTemplates: [],
+	summaryProvider: "ollama",
 	ollamaUrl: "http://127.0.0.1:11434",
 	ollamaModel: "qwen3:4b",
+	cloudBaseUrl: DEFAULT_CLOUD_BASE_URL,
+	cloudModel: DEFAULT_CLOUD_MODEL,
 	keepAwake: true,
 	setupSeen: false,
-	settingsVersion: 2,
+	settingsVersion: 3,
 };
 
 const LANGUAGES: Record<string, string> = {
@@ -154,7 +173,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("Setup assistant")
-			.setDesc("Checks microphone access, system audio, whisper.cpp, speech model and Ollama.")
+			.setDesc("Checks microphone access, system audio, whisper.cpp, speech model and summary provider.")
 			.addButton((b) => b.setButtonText("Open setup").setCta().onClick(() => this.plugin.openSetup()));
 
 		new Setting(containerEl).setName("Audio sources").setHeading();
@@ -315,7 +334,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 				await save();
 			}));
 
-		new Setting(containerEl).setName("Summary (Ollama, optional)").setHeading();
+		new Setting(containerEl).setName("Summary").setHeading();
 
 		new Setting(containerEl).setName("Generate a summary").addToggle((t) =>
 			t.setValue(s.summaryEnabled).onChange(async (v) => {
@@ -375,19 +394,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 				}));
 		}
 
-		new Setting(containerEl)
-			.setName("Ollama URL")
-			.setDesc("The model list below refreshes when you leave this field.")
-			.addText((t) => {
-				t.setValue(s.ollamaUrl).onChange(async (v) => {
-					s.ollamaUrl = v.trim() || DEFAULT_SETTINGS.ollamaUrl;
-					await save();
-				});
-				t.inputEl.addEventListener("blur", () => void this.renderOllamaModel());
-			});
-
-		this.ollamaEl = containerEl.createDiv();
-		void this.renderOllamaModel();
+		this.renderProvider(containerEl);
 
 		new Setting(containerEl).setName("Other").setHeading();
 
@@ -397,6 +404,193 @@ export class RecorderSettingTab extends PluginSettingTab {
 			.addToggle((t) => t.setValue(s.keepAwake).onChange(async (v) => {
 				s.keepAwake = v;
 				await save();
+			}));
+	}
+
+	/** Summary provider: segmented choice + one grouped panel with only the fields that provider needs. */
+	private renderProvider(parent: HTMLElement): void {
+		const s = this.plugin.settings;
+		const save = () => this.plugin.saveSettings();
+		const wrap = parent.createDiv({ cls: "nrt-provider" });
+
+		const isCloudActive = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+
+		const seg = wrap.createDiv({ cls: "nrt-seg", attr: { role: "radiogroup", "aria-label": "Summary provider" } });
+		const details = wrap.createDiv({ cls: "nrt-provider-details" });
+
+		const options: { id: "ollama" | "cloud"; title: string; sub: string; icon: string }[] = [
+			{ id: "ollama", title: "Ollama", sub: "Local · private · free", icon: "laptop" },
+			{ id: "cloud", title: "Cloud AI", sub: "OpenRouter · OpenAI · Groq…", icon: "cloud" },
+		];
+
+		const renderDetails = () => {
+			details.empty();
+			const activeIsCloud = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+			if (activeIsCloud) {
+				const note = details.createDiv({ cls: "nrt-callout" });
+				setIcon(note.createSpan({ cls: "nrt-callout-icon" }), "info");
+				note.createSpan({
+					text: "Transcripts are sent to your chosen AI provider (OpenRouter, OpenAI, Groq, DeepSeek…). If unreachable, Echostrata falls back to Ollama.",
+				});
+				this.renderCloudFields(details.createDiv({ cls: "nrt-group" }));
+			} else {
+				const group = details.createDiv({ cls: "nrt-group" });
+				new Setting(group)
+					.setName("Ollama URL")
+					.setDesc("The model list refreshes when you leave this field.")
+					.addText((t) => {
+						t.setValue(s.ollamaUrl).onChange(async (v) => {
+							s.ollamaUrl = v.trim() || DEFAULT_SETTINGS.ollamaUrl;
+							await save();
+						});
+						t.inputEl.addEventListener("blur", () => void this.renderOllamaModel());
+					});
+				this.ollamaEl = group.createDiv();
+				void this.renderOllamaModel();
+			}
+		};
+
+		const buttons: HTMLElement[] = [];
+		for (const o of options) {
+			const active = o.id === "cloud" ? isCloudActive : s.summaryProvider === "ollama";
+			const btn = seg.createEl("button", {
+				cls: "nrt-seg-item" + (active ? " is-active" : ""),
+				attr: { type: "button", role: "radio", "aria-checked": String(active) },
+			});
+			buttons.push(btn);
+			setIcon(btn.createSpan({ cls: "nrt-seg-icon" }), o.icon);
+			const text = btn.createDiv({ cls: "nrt-seg-text" });
+			text.createDiv({ cls: "nrt-seg-title", text: o.title });
+			text.createDiv({ cls: "nrt-seg-sub", text: o.sub });
+			btn.addEventListener("click", () => {
+				if (o.id === "cloud" && isCloudActive) return;
+				if (o.id === "ollama" && s.summaryProvider === "ollama") return;
+
+				s.summaryProvider = o.id;
+				options.forEach((opt, idx) => {
+					const isCur = opt.id === "cloud" ? (s.summaryProvider === "cloud" || s.summaryProvider === "openai") : s.summaryProvider === "ollama";
+					buttons[idx].classList.toggle("is-active", isCur);
+					buttons[idx].setAttribute("aria-checked", String(isCur));
+				});
+				renderDetails();
+				void save();
+			});
+		}
+
+		renderDetails();
+	}
+
+	private renderCloudFields(group: HTMLElement): void {
+		const s = this.plugin.settings;
+		const save = () => this.plugin.saveSettings();
+		const hasSecretStorage = isSecretStorageAvailable(this.app);
+		const keyStatus = hasCloudApiKey(this.app);
+
+		// Provider preset selector
+		const currentPreset = PROVIDER_PRESETS.find((p) => p.baseUrl && s.cloudBaseUrl.includes(new URL(p.baseUrl).hostname)) ?? PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1];
+
+		new Setting(group)
+			.setName("Provider preset")
+			.setDesc("Quickly fill standard settings for popular providers and routers.")
+			.addDropdown((d) => {
+				PROVIDER_PRESETS.forEach((p) => d.addOption(p.id, p.name));
+				d.setValue(currentPreset.id);
+				d.onChange(async (v) => {
+					const preset = PROVIDER_PRESETS.find((p) => p.id === v);
+					if (preset && preset.id !== "custom") {
+						s.cloudBaseUrl = preset.baseUrl;
+						if (preset.defaultModel) s.cloudModel = preset.defaultModel;
+						await save();
+						this.refresh();
+					}
+				});
+			});
+
+		// API Key
+		const keySetting = new Setting(group).setName("API key");
+		const pill = keySetting.nameEl.createSpan({ cls: "nrt-pill" });
+		pill.setText(keyStatus.hasKey ? "Configured" : "Not set");
+		pill.addClass(keyStatus.hasKey ? "is-ok" : "is-warn");
+
+		if (hasSecretStorage) {
+			let desc = "Stored securely in Obsidian's secret storage.";
+			if (keyStatus.source === "secret") desc = "Stored in Obsidian's secret storage.";
+			else if (keyStatus.source === "env") desc = `Using ${keyStatus.envName || "API key"} from environment. Enter a key to store in Obsidian instead.`;
+			keySetting.setDesc(desc);
+
+			let pendingKey = "";
+			const commit = () => {
+				if (!pendingKey.trim()) {
+					if (!keyStatus.hasKey) new Notice("Please enter an API key first.");
+					return;
+				}
+				setCloudSecret(this.app, pendingKey.trim());
+				new Notice("API key saved to Obsidian secret storage.");
+				this.refresh();
+			};
+			keySetting.addText((t) => {
+				t.inputEl.type = "password";
+				t.setPlaceholder(keyStatus.hasKey ? "••••••••••••" : currentPreset.placeholderKey || "Paste API key…");
+				t.onChange((v) => {
+					pendingKey = v;
+				});
+				t.inputEl.addEventListener("keydown", (e) => {
+					if (e.key === "Enter") commit();
+				});
+			});
+			keySetting.addButton((b) => b.setButtonText(keyStatus.source === "secret" ? "Update" : "Save").onClick(commit));
+			if (keyStatus.source === "secret") {
+				keySetting.addExtraButton((b) => b.setIcon("trash").setTooltip("Remove stored API key").onClick(() => {
+					setCloudSecret(this.app, "");
+					new Notice("API key removed from Obsidian secret storage.");
+					this.refresh();
+				}));
+			}
+		} else {
+			keySetting.setDesc(keyStatus.hasKey
+				? `Using ${keyStatus.envName || "API key"} from the environment.`
+				: "Secret storage is unavailable in this Obsidian version. Set OPENROUTER_API_KEY or OPENAI_API_KEY in your shell environment.");
+		}
+
+		// Base URL
+		new Setting(group)
+			.setName("Base URL")
+			.setDesc("API endpoint URL (e.g. OpenRouter, OpenAI, Groq, DeepSeek, local proxy).")
+			.addText((t) => t.setPlaceholder(DEFAULT_CLOUD_BASE_URL).setValue(s.cloudBaseUrl).onChange(async (v) => {
+				s.cloudBaseUrl = v.trim() || DEFAULT_CLOUD_BASE_URL;
+				await save();
+			}));
+
+		// Model name
+		new Setting(group)
+			.setName("Model name")
+			.setDesc("Model identifier (e.g. openai/gpt-4o-mini, anthropic/claude-3.5-sonnet, deepseek-chat, gpt-4o).")
+			.addText((t) => t.setPlaceholder(DEFAULT_CLOUD_MODEL).setValue(s.cloudModel).onChange(async (v) => {
+				s.cloudModel = v.trim() || DEFAULT_CLOUD_MODEL;
+				await save();
+			}));
+
+		// Test connection
+		new Setting(group)
+			.setName("Connection")
+			.setDesc("Sends a test request to verify API credentials and connectivity.")
+			.addButton((b) => b.setButtonText("Test connection").onClick(() => {
+				void (async () => {
+					b.setDisabled(true).setButtonText("Testing…");
+					try {
+						const backend = createCloudAiBackend({
+							model: s.cloudModel || DEFAULT_CLOUD_MODEL,
+							baseUrl: s.cloudBaseUrl || DEFAULT_CLOUD_BASE_URL,
+							app: this.app,
+						});
+						await backend.complete("You are a test assistant.", "Respond with: {\"status\": \"ok\"}");
+						new Notice("Cloud AI connection test succeeded.", 8000);
+					} catch (err) {
+						new Notice(`Connection test failed: ${(err as Error).message}`, 12000);
+					} finally {
+						b.setDisabled(false).setButtonText("Test connection");
+					}
+				})();
 			}));
 	}
 

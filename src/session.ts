@@ -7,7 +7,7 @@ import { buildHelper, canBuildHelper, helperBuilt, helperPath, NativeAudioError,
 import { callout, insertBlock, removeBlock, updateBlock, wrapSummary } from "./note";
 import { findWhisper, makeWorkDir, removeDir } from "./system";
 import { formatClock, modelPathFor, Paragraph, Segment, toParagraphs, transcribeWav } from "./transcriber";
-import { summarize } from "./summarizer";
+import { createSummaryBackend, summarize } from "./summarizer";
 import { getTemplate, RenderedSummary, SummaryTemplate } from "./templates";
 
 export type RecPhase = "starting" | "recording" | "paused" | "stopping";
@@ -228,8 +228,7 @@ export class ProcessingJob {
 				try {
 					const template = this.resolveTemplate();
 					const data = await summarize(
-						s.ollamaUrl,
-						s.ollamaModel,
+						createSummaryBackend(s, this.plugin.app),
 						template,
 						{
 							noteTitle: this.file.basename,

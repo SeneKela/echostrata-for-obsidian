@@ -33,11 +33,11 @@ __export(main_exports, {
   default: () => NoteRecorderPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian8 = require("obsidian");
+var import_obsidian10 = require("obsidian");
 var path5 = __toESM(require("path"));
 
 // src/settings.ts
-var import_obsidian3 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 
 // src/devices.ts
 var LOOPBACK_RE = /blackhole|loopback|soundflower|ishowu|background music|zoomaudiodevice|ms teams audio/i;
@@ -326,7 +326,284 @@ function modelPathFor(modelsDir, id) {
 }
 
 // src/summarizer.ts
+var import_obsidian3 = require("obsidian");
+
+// src/ollama-backend.ts
 var import_obsidian = require("obsidian");
+async function listOllamaModels(baseUrl) {
+  var _a;
+  try {
+    const res = await (0, import_obsidian.requestUrl)({ url: `${baseUrl.replace(/\/$/, "")}/api/tags`, throw: false });
+    if (res.status !== 200) return null;
+    const json = res.json;
+    return ((_a = json.models) != null ? _a : []).map((m) => {
+      var _a2, _b, _c;
+      return {
+        name: String((_a2 = m.name) != null ? _a2 : m.model),
+        size: Number((_b = m.size) != null ? _b : 0),
+        parameterSize: ((_c = m.details) == null ? void 0 : _c.parameter_size) ? String(m.details.parameter_size) : void 0
+      };
+    }).filter((m) => !!m.name).sort((a, b) => a.name.localeCompare(b.name));
+  } catch (e) {
+    return null;
+  }
+}
+function modelLabel(m) {
+  const meta = [m.parameterSize, m.size ? formatBytes(m.size) : ""].filter(Boolean).join(" \xB7 ");
+  return meta ? `${m.name}  (${meta})` : m.name;
+}
+function matchInstalled(names, wanted) {
+  if (names.includes(wanted)) return wanted;
+  if (!wanted.includes(":") && names.includes(`${wanted}:latest`)) return `${wanted}:latest`;
+  if (wanted.endsWith(":latest") && names.includes(wanted.slice(0, -7))) return wanted.slice(0, -7);
+  return null;
+}
+var OllamaBackend = class {
+  constructor(baseUrl, model) {
+    this.baseUrl = baseUrl;
+    this.model = model;
+  }
+  async complete(system, user) {
+    var _a, _b;
+    const res = await (0, import_obsidian.requestUrl)({
+      url: `${this.baseUrl.replace(/\/$/, "")}/api/chat`,
+      method: "POST",
+      contentType: "application/json",
+      body: JSON.stringify({
+        model: this.model,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user }
+        ],
+        stream: false,
+        format: "json",
+        think: false,
+        options: { temperature: 0.2, num_ctx: 32768 }
+      }),
+      throw: false
+    });
+    if (res.status !== 200) throw new Error(`Ollama returned HTTP ${res.status}`);
+    return String((_b = (_a = res.json.message) == null ? void 0 : _a.content) != null ? _b : "");
+  }
+};
+
+// src/cloud-backend.ts
+var import_obsidian2 = require("obsidian");
+var CLOUD_TIMEOUT_MS = 9e4;
+var PROVIDER_PRESETS = [
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "openai/gpt-4o-mini",
+    placeholderKey: "sk-or-v1-\u2026"
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    placeholderKey: "sk-proj-\u2026"
+  },
+  {
+    id: "groq",
+    name: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    defaultModel: "llama-3.3-70b-versatile",
+    placeholderKey: "gsk_\u2026"
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
+    placeholderKey: "sk-\u2026"
+  },
+  {
+    id: "custom",
+    name: "Custom (OpenAI-compatible)",
+    baseUrl: "",
+    defaultModel: "",
+    placeholderKey: "API key\u2026"
+  }
+];
+var DEFAULT_CLOUD_BASE_URL = "https://openrouter.ai/api/v1";
+var DEFAULT_CLOUD_MODEL = "openai/gpt-4o-mini";
+var JSON_ONLY_INSTRUCTION = "\n\nIMPORTANT: Return ONLY the JSON object described above. Do not include any other text, markdown fences, or commentary before or after the JSON object.";
+var CLOUD_SECRET_KEY = "echostrata-ai-api-key";
+var LEGACY_OPENAI_SECRET_KEY = "echostrata-openai-api-key";
+function getSecretStorage(app) {
+  var _a;
+  const explicit = app == null ? void 0 : app.secretStorage;
+  if (explicit) return explicit;
+  const globalApp = typeof window !== "undefined" ? window == null ? void 0 : window.app : globalThis == null ? void 0 : globalThis.app;
+  return (_a = globalApp == null ? void 0 : globalApp.secretStorage) != null ? _a : null;
+}
+function isSecretStorageAvailable(app) {
+  const storage = getSecretStorage(app);
+  return Boolean(storage && typeof storage.getSecret === "function" && typeof storage.setSecret === "function");
+}
+function setCloudSecret(app, key2) {
+  const storage = getSecretStorage(app);
+  if (storage && typeof storage.setSecret === "function") {
+    try {
+      storage.setSecret(CLOUD_SECRET_KEY, key2.trim());
+      try {
+        storage.setSecret(LEGACY_OPENAI_SECRET_KEY, key2.trim());
+      } catch (e) {
+      }
+      return true;
+    } catch (e) {
+      console.error("[CloudAiBackend] Failed to set secret in secretStorage", e);
+      return false;
+    }
+  }
+  return false;
+}
+function hasCloudApiKey(app) {
+  const storage = getSecretStorage(app);
+  if (storage && typeof storage.getSecret === "function") {
+    try {
+      const val = storage.getSecret(CLOUD_SECRET_KEY) || storage.getSecret(LEGACY_OPENAI_SECRET_KEY);
+      if (typeof val === "string" && val.trim().length > 0) {
+        return { hasKey: true, source: "secret" };
+      }
+    } catch (e) {
+    }
+  }
+  if (typeof process !== "undefined" && process.env) {
+    const envVars = ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY", "AI_API_KEY"];
+    for (const envName of envVars) {
+      const v = process.env[envName];
+      if (typeof v === "string" && v.trim().length > 0) {
+        return { hasKey: true, source: "env", envName };
+      }
+    }
+  }
+  return { hasKey: false, source: null };
+}
+function resolveCloudApiKey(app) {
+  const status = hasCloudApiKey(app);
+  if (!status.hasKey) return null;
+  if (status.source === "secret") {
+    const storage = getSecretStorage(app);
+    try {
+      const val = (storage == null ? void 0 : storage.getSecret(CLOUD_SECRET_KEY)) || (storage == null ? void 0 : storage.getSecret(LEGACY_OPENAI_SECRET_KEY));
+      if (typeof val === "string" && val.trim().length > 0) return val.trim();
+    } catch (e) {
+    }
+  }
+  if (typeof process !== "undefined" && process.env) {
+    const envVars = ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY", "AI_API_KEY"];
+    for (const envName of envVars) {
+      const v = process.env[envName];
+      if (typeof v === "string" && v.trim().length > 0) return v.trim();
+    }
+  }
+  return null;
+}
+function withTimeout(p, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Cloud AI request timed out. Try again or switch to Ollama.")), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+function httpError(status, endpoint, errorJson) {
+  const errObj = errorJson == null ? void 0 : errorJson.error;
+  const customMsg = (errObj == null ? void 0 : errObj.message) ? `: ${errObj.message}` : "";
+  if (status === 401 || status === 403) {
+    return new Error(`Authentication failed${customMsg}. Check your API key in settings.`);
+  }
+  if (status === 429) {
+    return new Error(`Rate or quota limit reached${customMsg}. Check your provider credits or try again later.`);
+  }
+  if (status === 404) {
+    return new Error(`Endpoint or model not found (HTTP 404)${customMsg}. Check the Base URL and model name in settings.`);
+  }
+  return new Error(`API request failed (HTTP ${status}, ${endpoint})${customMsg}.`);
+}
+var CloudAiBackend = class {
+  constructor(apiKey, model = DEFAULT_CLOUD_MODEL, baseUrl = DEFAULT_CLOUD_BASE_URL) {
+    this.apiKey = apiKey;
+    this.model = model;
+    const cleanBase = baseUrl.trim().replace(/\/+$/, "");
+    this.endpointUrl = cleanBase.endsWith("/chat/completions") ? cleanBase : `${cleanBase}/chat/completions`;
+  }
+  async complete(system, user) {
+    var _a, _b, _c;
+    const isReasoning = /(^|\/)(o[13]|deepseek-r1|r1)(-|$)/i.test(this.model);
+    const buildBody = (includeResponseFormat, includeTemp) => {
+      const b = {
+        model: this.model,
+        messages: isReasoning ? [{ role: "user", content: `${system}${JSON_ONLY_INSTRUCTION}
+
+${user}` }] : [
+          { role: "system", content: `${system}${JSON_ONLY_INSTRUCTION}` },
+          { role: "user", content: user }
+        ]
+      };
+      if (!isReasoning && includeTemp) {
+        b.temperature = 0.2;
+      }
+      if (!isReasoning && includeResponseFormat) {
+        b.response_format = { type: "json_object" };
+      }
+      return b;
+    };
+    const headers = {
+      "Authorization": `Bearer ${this.apiKey}`,
+      "Content-Type": "application/json"
+    };
+    if (this.endpointUrl.includes("openrouter.ai")) {
+      headers["HTTP-Referer"] = "https://obsidian.md";
+      headers["X-Title"] = "Echostrata";
+    }
+    let res = await withTimeout(
+      (0, import_obsidian2.requestUrl)({
+        url: this.endpointUrl,
+        method: "POST",
+        headers,
+        body: JSON.stringify(buildBody(true, true)),
+        throw: false
+      }),
+      CLOUD_TIMEOUT_MS
+    );
+    if (res.status === 400 && (String(res.text).includes("response_format") || String(res.text).includes("temperature") || String(res.text).includes("unsupported"))) {
+      res = await withTimeout(
+        (0, import_obsidian2.requestUrl)({
+          url: this.endpointUrl,
+          method: "POST",
+          headers,
+          body: JSON.stringify(buildBody(false, false)),
+          throw: false
+        }),
+        CLOUD_TIMEOUT_MS
+      );
+    }
+    if (res.status !== 200) {
+      console.error("[CloudAiBackend] chat completion failed", res.status, res.text.slice(0, 500));
+      throw httpError(res.status, this.endpointUrl, res.json);
+    }
+    const data = res.json;
+    const content = (_c = (_b = (_a = data == null ? void 0 : data.choices) == null ? void 0 : _a[0]) == null ? void 0 : _b.message) == null ? void 0 : _c.content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new Error("Provider returned an empty response. Try again or switch to Ollama.");
+    }
+    return content;
+  }
+};
+function createCloudAiBackend(opts = {}) {
+  const apiKey = opts.apiKey || resolveCloudApiKey(opts.app);
+  if (!apiKey) {
+    throw new Error(
+      "AI API key is not set. Configure your API key in Echostrata settings (stored securely in Obsidian), or set the OPENROUTER_API_KEY / OPENAI_API_KEY environment variable."
+    );
+  }
+  const model = (opts.model || DEFAULT_CLOUD_MODEL).trim() || DEFAULT_CLOUD_MODEL;
+  const baseUrl = (opts.baseUrl || DEFAULT_CLOUD_BASE_URL).trim() || DEFAULT_CLOUD_BASE_URL;
+  return new CloudAiBackend(apiKey, model, baseUrl);
+}
 
 // src/note.ts
 var open = (id) => `%%nrt:${id}%%`;
@@ -795,77 +1072,79 @@ Transcript:
 """
 ${transcript.length > MAX_CHARS ? transcript.slice(0, MAX_CHARS) + "\n[\u2026transcript truncated: it was too long to include in full]" : transcript}
 """`;
-async function listOllamaModels(baseUrl) {
-  var _a;
-  try {
-    const res = await (0, import_obsidian.requestUrl)({ url: `${baseUrl.replace(/\/$/, "")}/api/tags`, throw: false });
-    if (res.status !== 200) return null;
-    const json = res.json;
-    return ((_a = json.models) != null ? _a : []).map((m) => {
-      var _a2, _b, _c;
-      return {
-        name: String((_a2 = m.name) != null ? _a2 : m.model),
-        size: Number((_b = m.size) != null ? _b : 0),
-        parameterSize: ((_c = m.details) == null ? void 0 : _c.parameter_size) ? String(m.details.parameter_size) : void 0
-      };
-    }).filter((m) => !!m.name).sort((a, b) => a.name.localeCompare(b.name));
-  } catch (e) {
-    return null;
+function ollamaBackend(s) {
+  return new OllamaBackend(s.ollamaUrl, s.ollamaModel);
+}
+function createSummaryBackend(s, app) {
+  const isCloud = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+  if (!isCloud) {
+    return ollamaBackend(s);
   }
+  let cloudBackend;
+  let cloudInitError = null;
+  try {
+    cloudBackend = createCloudAiBackend({
+      model: s.cloudModel || s.openaiModel,
+      baseUrl: s.cloudBaseUrl || s.openaiBaseUrl,
+      app
+    });
+  } catch (e) {
+    cloudInitError = e;
+  }
+  const ollama = ollamaBackend(s);
+  return {
+    async complete(system, user) {
+      var _a, _b;
+      if (cloudInitError) throw cloudInitError;
+      try {
+        return await cloudBackend.complete(system, user);
+      } catch (cloudErr) {
+        const cloudMsg = (_a = cloudErr.message) != null ? _a : String(cloudErr);
+        console.error("[summarizer] Cloud AI backend failed, falling back to Ollama:", cloudMsg);
+        new import_obsidian3.Notice(
+          `\u26A0\uFE0F Cloud AI summary failed \u2014 falling back to Ollama.
+Error: ${cloudMsg}`,
+          12e3
+        );
+        try {
+          return await ollama.complete(system, user);
+        } catch (ollamaErr) {
+          const ollamaMsg = (_b = ollamaErr.message) != null ? _b : String(ollamaErr);
+          throw new Error(`Both Cloud AI and Ollama failed.
+Cloud AI: ${cloudMsg}
+Ollama: ${ollamaMsg}`);
+        }
+      }
+    }
+  };
 }
-function modelLabel(m) {
-  const meta = [m.parameterSize, m.size ? formatBytes(m.size) : ""].filter(Boolean).join(" \xB7 ");
-  return meta ? `${m.name}  (${meta})` : m.name;
-}
-function matchInstalled(names, wanted) {
-  if (names.includes(wanted)) return wanted;
-  if (!wanted.includes(":") && names.includes(`${wanted}:latest`)) return `${wanted}:latest`;
-  if (wanted.endsWith(":latest") && names.includes(wanted.slice(0, -7))) return wanted.slice(0, -7);
-  return null;
-}
-async function chat(baseUrl, model, system, user) {
-  var _a, _b;
-  const res = await (0, import_obsidian.requestUrl)({
-    url: `${baseUrl.replace(/\/$/, "")}/api/chat`,
-    method: "POST",
-    contentType: "application/json",
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user }
-      ],
-      stream: false,
-      format: "json",
-      think: false,
-      options: { temperature: 0.2, num_ctx: 32768 }
-    }),
-    throw: false
-  });
-  if (res.status !== 200) throw new Error(`Ollama returned HTTP ${res.status}`);
-  const raw = String((_b = (_a = res.json.message) == null ? void 0 : _a.content) != null ? _b : "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+function parseObject(text) {
+  const raw = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
   const parsed = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Model did not return a JSON object");
   return parsed;
 }
-async function summarize(baseUrl, model, template, ctx, transcript) {
+async function ask(backend, system, user) {
+  return parseObject(await backend.complete(system, user));
+}
+async function summarize(backend, template, ctx, transcript) {
   const system = `${BASE_PROMPT}
 
 ${template.prompt}`;
   const user = userMessage(ctx, transcript);
   try {
-    return await chat(baseUrl, model, system, user);
+    return await ask(backend, system, user);
   } catch (e) {
     if (!(e instanceof SyntaxError) && !String(e.message).startsWith("Model did not")) throw e;
-    return chat(baseUrl, model, `${system}
+    return ask(backend, `${system}
 
 ${RETRY_NOTE}`, user);
   }
 }
 
 // src/template-modal.ts
-var import_obsidian2 = require("obsidian");
-var TemplateModal = class extends import_obsidian2.FuzzySuggestModal {
+var import_obsidian4 = require("obsidian");
+var TemplateModal = class extends import_obsidian4.FuzzySuggestModal {
   constructor(app, onPick, placeholder = "Choose a summary template for this recording\u2026") {
     super(app);
     this.onPick = onPick;
@@ -887,7 +1166,7 @@ Write:
 - painPoints: problems the client mentioned.
 - budget: anything said about budget or timing.
 - nextSteps: agreed follow-ups, each starting with a verb.`;
-var TemplateEditModal = class extends import_obsidian2.Modal {
+var TemplateEditModal = class extends import_obsidian4.Modal {
   constructor(app, existing, takenIds, onSave) {
     var _a, _b, _c;
     super(app);
@@ -902,18 +1181,18 @@ var TemplateEditModal = class extends import_obsidian2.Modal {
     const { contentEl } = this;
     contentEl.empty();
     this.titleEl.setText(this.existing ? "Edit template" : "New template");
-    new import_obsidian2.Setting(contentEl).setName("Name").addText((t) => t.setPlaceholder("Sales call").setValue(this.name).onChange((v) => this.name = v));
-    new import_obsidian2.Setting(contentEl).setName("Use for").setDesc("Optional short description.").addText((t) => t.setPlaceholder("Discovery calls").setValue(this.useFor).onChange((v) => this.useFor = v));
-    new import_obsidian2.Setting(contentEl).setName("Instructions").setDesc("Say what to extract and how to write it. The model returns a title, a summary and sections \u2014 you don't need to describe the JSON format.");
+    new import_obsidian4.Setting(contentEl).setName("Name").addText((t) => t.setPlaceholder("Sales call").setValue(this.name).onChange((v) => this.name = v));
+    new import_obsidian4.Setting(contentEl).setName("Use for").setDesc("Optional short description.").addText((t) => t.setPlaceholder("Discovery calls").setValue(this.useFor).onChange((v) => this.useFor = v));
+    new import_obsidian4.Setting(contentEl).setName("Instructions").setDesc("Say what to extract and how to write it. The model returns a title, a summary and sections \u2014 you don't need to describe the JSON format.");
     const area = contentEl.createEl("textarea", { cls: "nrt-prompt", attr: { rows: "10", placeholder: PROMPT_PLACEHOLDER } });
     area.value = this.prompt;
     area.addEventListener("input", () => this.prompt = area.value);
-    new import_obsidian2.Setting(contentEl).addButton((b) => b.setButtonText("Cancel").onClick(() => this.close())).addButton((b) => b.setButtonText("Save").setCta().onClick(async () => {
+    new import_obsidian4.Setting(contentEl).addButton((b) => b.setButtonText("Cancel").onClick(() => this.close())).addButton((b) => b.setButtonText("Save").setCta().onClick(async () => {
       var _a, _b;
       const name = this.name.trim();
       const prompt = this.prompt.trim();
       if (!name || !prompt) {
-        new import_obsidian2.Notice("A template needs a name and instructions.");
+        new import_obsidian4.Notice("A template needs a name and instructions.");
         return;
       }
       const id = (_b = (_a = this.existing) == null ? void 0 : _a.id) != null ? _b : newCustomId(name, [...this.takenIds, ...allTemplates().map((t) => t.id)]);
@@ -1258,11 +1537,14 @@ var DEFAULT_SETTINGS = {
   summaryEnabled: true,
   summaryTemplate: "meeting",
   customTemplates: [],
+  summaryProvider: "ollama",
   ollamaUrl: "http://127.0.0.1:11434",
   ollamaModel: "qwen3:4b",
+  cloudBaseUrl: DEFAULT_CLOUD_BASE_URL,
+  cloudModel: DEFAULT_CLOUD_MODEL,
   keepAwake: true,
   setupSeen: false,
-  settingsVersion: 2
+  settingsVersion: 3
 };
 var LANGUAGES = {
   auto: "Auto-detect",
@@ -1287,7 +1569,7 @@ async function testSystemAudio(plugin) {
     const dir = plugin.pluginDir;
     if (!helperBuilt(dir)) {
       if (!await canBuildHelper()) throw new Error("Install Xcode Command Line Tools first (setup assistant).");
-      new import_obsidian3.Notice("Preparing built-in capture (one time, ~30 s)\u2026", 5e3);
+      new import_obsidian5.Notice("Preparing built-in capture (one time, ~30 s)\u2026", 5e3);
       await buildHelper(dir);
     }
     peak2 = await testNative(helperPath(dir));
@@ -1317,7 +1599,7 @@ async function testSystemAudio(plugin) {
   if (peak2 > 3e-3) return `\u2705 ${source}: system audio received (peak ${dB(peak2)}).`;
   return s.systemDeviceId === "native" ? `\u26A0\uFE0F ${source} is running but heard silence. Is something playing? If so, check Privacy & Security \u2192 Screen & System Audio Recording \u2192 Obsidian, then restart Obsidian.` : `\u26A0\uFE0F ${source} heard silence. Set System Settings \u2192 Sound \u2192 Output to a Multi-Output Device that includes ${source} \u2014 or switch to "Built-in macOS capture".`;
 }
-var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
+var RecorderSettingTab = class extends import_obsidian5.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -1341,11 +1623,11 @@ var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
     const save = () => this.plugin.saveSettings();
     containerEl.empty();
     containerEl.addClass("nrt-settings");
-    new import_obsidian3.Setting(containerEl).setName("Setup assistant").setDesc("Checks microphone access, system audio, whisper.cpp, speech model and Ollama.").addButton((b) => b.setButtonText("Open setup").setCta().onClick(() => this.plugin.openSetup()));
-    new import_obsidian3.Setting(containerEl).setName("Audio sources").setHeading();
+    new import_obsidian5.Setting(containerEl).setName("Setup assistant").setDesc("Checks microphone access, system audio, whisper.cpp, speech model and summary provider.").addButton((b) => b.setButtonText("Open setup").setCta().onClick(() => this.plugin.openSetup()));
+    new import_obsidian5.Setting(containerEl).setName("Audio sources").setHeading();
     const devices = await listAudioInputs().catch(() => []);
     const real = devices.filter((d) => d.deviceId !== "default" && d.deviceId !== "communications");
-    new import_obsidian3.Setting(containerEl).setName("Microphone").setDesc("Your voice. Avoid choosing a loopback device here.").addDropdown((d) => {
+    new import_obsidian5.Setting(containerEl).setName("Microphone").setDesc("Your voice. Avoid choosing a loopback device here.").addDropdown((d) => {
       d.addOption("default", "System default");
       real.filter((x) => !LOOPBACK_RE.test(x.label)).forEach((x) => d.addOption(x.deviceId, x.label || "Microphone"));
       d.setValue(s.micDeviceId).onChange((v) => {
@@ -1353,7 +1635,7 @@ var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
         void save();
       });
     });
-    new import_obsidian3.Setting(containerEl).setName("System audio (Mac)").setDesc("What your Mac plays (Zoom, Teams, browser\u2026). Built-in capture needs no driver; macOS asks once for Screen & System Audio Recording permission.").addDropdown((d) => {
+    new import_obsidian5.Setting(containerEl).setName("System audio (Mac)").setDesc("What your Mac plays (Zoom, Teams, browser\u2026). Built-in capture needs no driver; macOS asks once for Screen & System Audio Recording permission.").addDropdown((d) => {
       d.addOption("native", "Built-in macOS capture (recommended)");
       d.addOption("auto", "BlackHole / Loopback device (auto-detect)");
       d.addOption("none", "Off \u2014 microphone only");
@@ -1363,88 +1645,88 @@ var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
         void save();
       });
     });
-    new import_obsidian3.Setting(containerEl).setName("Test system audio").setDesc("Play something (e.g. a YouTube video), then click Test. Listens for 4 seconds.").addButton((b) => b.setButtonText("Test").onClick(() => {
+    new import_obsidian5.Setting(containerEl).setName("Test system audio").setDesc("Play something (e.g. a YouTube video), then click Test. Listens for 4 seconds.").addButton((b) => b.setButtonText("Test").onClick(() => {
       void (async () => {
         b.setDisabled(true).setButtonText("Listening\u2026");
         try {
-          new import_obsidian3.Notice(await testSystemAudio(this.plugin), 1e4);
+          new import_obsidian5.Notice(await testSystemAudio(this.plugin), 1e4);
         } catch (e) {
-          new import_obsidian3.Notice(`System audio test failed: ${e.message}`, 12e3);
+          new import_obsidian5.Notice(`System audio test failed: ${e.message}`, 12e3);
           if (e instanceof NativeAudioError && e.isPermission) openScreenRecordingSettings();
         } finally {
           b.setDisabled(false).setButtonText("Test");
         }
       })();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Microphone echo cancellation").setDesc("Keep on when using speakers. Headphones give the cleanest speaker separation.").addToggle((t) => t.setValue(s.micEchoCancellation).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Microphone echo cancellation").setDesc("Keep on when using speakers. Headphones give the cleanest speaker separation.").addToggle((t) => t.setValue(s.micEchoCancellation).onChange(async (v) => {
       s.micEchoCancellation = v;
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Microphone level").addSlider((sl) => sl.setLimits(0.2, 3, 0.1).setValue(s.micGain).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Microphone level").addSlider((sl) => sl.setLimits(0.2, 3, 0.1).setValue(s.micGain).onChange(async (v) => {
       s.micGain = v;
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("System audio level").addSlider((sl) => sl.setLimits(0.2, 3, 0.1).setValue(s.systemGain).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("System audio level").addSlider((sl) => sl.setLimits(0.2, 3, 0.1).setValue(s.systemGain).onChange(async (v) => {
       s.systemGain = v;
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Notes").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Insert recording at").addDropdown((d) => d.addOption("cursor", "Cursor position").addOption("end", "End of note").setValue(s.insertPosition).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Notes").setHeading();
+    new import_obsidian5.Setting(containerEl).setName("Insert recording at").addDropdown((d) => d.addOption("cursor", "Cursor position").addOption("end", "End of note").setValue(s.insertPosition).onChange(async (v) => {
       s.insertPosition = v;
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Recordings folder").setDesc("Leave empty to follow Obsidian's attachment settings.").addText((t) => t.setPlaceholder("Recordings").setValue(s.recordingsFolder).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Recordings folder").setDesc("Leave empty to follow Obsidian's attachment settings.").addText((t) => t.setPlaceholder("Recordings").setValue(s.recordingsFolder).onChange(async (v) => {
       s.recordingsFolder = v.trim();
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Transcription").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Speech model").setDesc("Downloaded once into the plugin folder. Runs offline on your Mac.").addDropdown((d) => {
+    new import_obsidian5.Setting(containerEl).setName("Transcription").setHeading();
+    new import_obsidian5.Setting(containerEl).setName("Speech model").setDesc("Downloaded once into the plugin folder. Runs offline on your Mac.").addDropdown((d) => {
       WHISPER_MODELS.forEach((m) => d.addOption(m.id, `${m.label} (${m.size})`));
       d.setValue(s.whisperModel).onChange((v) => {
         s.whisperModel = v;
         void save();
       });
     });
-    new import_obsidian3.Setting(containerEl).setName("Language").addDropdown((d) => {
+    new import_obsidian5.Setting(containerEl).setName("Language").addDropdown((d) => {
       Object.entries(LANGUAGES).forEach(([k, v]) => d.addOption(k, v));
       d.setValue(s.language).onChange((v) => {
         s.language = v;
         void save();
       });
     });
-    new import_obsidian3.Setting(containerEl).setName("Label speakers").setDesc("Transcribe microphone and system audio separately and label who spoke.").addToggle((t) => t.setValue(s.labelSpeakers).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Label speakers").setDesc("Transcribe microphone and system audio separately and label who spoke.").addToggle((t) => t.setValue(s.labelSpeakers).onChange(async (v) => {
       s.labelSpeakers = v;
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Speaker names").setDesc("Microphone / system audio").addText((t) => t.setPlaceholder("Me").setValue(s.micSpeakerName).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Speaker names").setDesc("Microphone / system audio").addText((t) => t.setPlaceholder("Me").setValue(s.micSpeakerName).onChange(async (v) => {
       s.micSpeakerName = v || "Me";
       await save();
     })).addText((t) => t.setPlaceholder("Others").setValue(s.systemSpeakerName).onChange(async (v) => {
       s.systemSpeakerName = v || "Others";
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Show timestamps").addToggle((t) => t.setValue(s.showTimestamps).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Show timestamps").addToggle((t) => t.setValue(s.showTimestamps).onChange(async (v) => {
       s.showTimestamps = v;
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Fold transcript callout").addToggle((t) => t.setValue(s.transcriptFolded).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Fold transcript callout").addToggle((t) => t.setValue(s.transcriptFolded).onChange(async (v) => {
       s.transcriptFolded = v;
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("whisper.cpp binary").setDesc("Leave empty to auto-detect Homebrew's whisper-cli.").addText((t) => t.setPlaceholder("/opt/homebrew/bin/whisper-cli").setValue(s.whisperPath).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("whisper.cpp binary").setDesc("Leave empty to auto-detect Homebrew's whisper-cli.").addText((t) => t.setPlaceholder("/opt/homebrew/bin/whisper-cli").setValue(s.whisperPath).onChange(async (v) => {
       s.whisperPath = v.trim();
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("CPU threads").setDesc("0 = automatic").addText((t) => t.setValue(String(s.threads)).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("CPU threads").setDesc("0 = automatic").addText((t) => t.setValue(String(s.threads)).onChange(async (v) => {
       s.threads = Math.max(0, parseInt(v) || 0);
       await save();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Summary (Ollama, optional)").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Generate a summary").addToggle((t) => t.setValue(s.summaryEnabled).onChange(async (v) => {
+    new import_obsidian5.Setting(containerEl).setName("Summary").setHeading();
+    new import_obsidian5.Setting(containerEl).setName("Generate a summary").addToggle((t) => t.setValue(s.summaryEnabled).onChange(async (v) => {
       s.summaryEnabled = v;
       await save();
     }));
-    const templateSetting = new import_obsidian3.Setting(containerEl).setName("Summary template");
+    const templateSetting = new import_obsidian5.Setting(containerEl).setName("Summary template");
     const describeTemplate = () => {
       const t = getTemplate(s.summaryTemplate);
       templateSetting.setDesc(
@@ -1462,7 +1744,7 @@ var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
       });
     });
     describeTemplate();
-    const customHeader = new import_obsidian3.Setting(containerEl).setName("Custom templates").setDesc("Write your own instructions for the summary. They appear next to the built-in templates.").addButton((b) => b.setButtonText("Add template").onClick(() => {
+    const customHeader = new import_obsidian5.Setting(containerEl).setName("Custom templates").setDesc("Write your own instructions for the summary. They appear next to the built-in templates.").addButton((b) => b.setButtonText("Add template").onClick(() => {
       new TemplateEditModal(this.app, null, s.customTemplates.map((c) => c.id), async (def) => {
         s.customTemplates.push(def);
         await this.saveTemplates();
@@ -1471,7 +1753,7 @@ var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
     }));
     customHeader.settingEl.addClass("nrt-tpl-header");
     for (const def of s.customTemplates) {
-      new import_obsidian3.Setting(containerEl).setName(def.name).setDesc(def.useFor || "Custom template").addButton((b) => b.setButtonText("Edit").onClick(() => {
+      new import_obsidian5.Setting(containerEl).setName(def.name).setDesc(def.useFor || "Custom template").addButton((b) => b.setButtonText("Edit").onClick(() => {
         new TemplateEditModal(this.app, def, [], async (updated) => {
           Object.assign(def, updated, { id: def.id });
           await this.saveTemplates();
@@ -1486,19 +1768,160 @@ var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
         })();
       }));
     }
-    new import_obsidian3.Setting(containerEl).setName("Ollama URL").setDesc("The model list below refreshes when you leave this field.").addText((t) => {
-      t.setValue(s.ollamaUrl).onChange(async (v) => {
-        s.ollamaUrl = v.trim() || DEFAULT_SETTINGS.ollamaUrl;
-        await save();
-      });
-      t.inputEl.addEventListener("blur", () => void this.renderOllamaModel());
-    });
-    this.ollamaEl = containerEl.createDiv();
-    void this.renderOllamaModel();
-    new import_obsidian3.Setting(containerEl).setName("Other").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Keep Mac awake").setDesc("Prevents idle sleep while recording and transcribing.").addToggle((t) => t.setValue(s.keepAwake).onChange(async (v) => {
+    this.renderProvider(containerEl);
+    new import_obsidian5.Setting(containerEl).setName("Other").setHeading();
+    new import_obsidian5.Setting(containerEl).setName("Keep Mac awake").setDesc("Prevents idle sleep while recording and transcribing.").addToggle((t) => t.setValue(s.keepAwake).onChange(async (v) => {
       s.keepAwake = v;
       await save();
+    }));
+  }
+  /** Summary provider: segmented choice + one grouped panel with only the fields that provider needs. */
+  renderProvider(parent) {
+    const s = this.plugin.settings;
+    const save = () => this.plugin.saveSettings();
+    const wrap2 = parent.createDiv({ cls: "nrt-provider" });
+    const isCloudActive = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+    const seg = wrap2.createDiv({ cls: "nrt-seg", attr: { role: "radiogroup", "aria-label": "Summary provider" } });
+    const details = wrap2.createDiv({ cls: "nrt-provider-details" });
+    const options = [
+      { id: "ollama", title: "Ollama", sub: "Local \xB7 private \xB7 free", icon: "laptop" },
+      { id: "cloud", title: "Cloud AI", sub: "OpenRouter \xB7 OpenAI \xB7 Groq\u2026", icon: "cloud" }
+    ];
+    const renderDetails = () => {
+      details.empty();
+      const activeIsCloud = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+      if (activeIsCloud) {
+        const note = details.createDiv({ cls: "nrt-callout" });
+        (0, import_obsidian5.setIcon)(note.createSpan({ cls: "nrt-callout-icon" }), "info");
+        note.createSpan({
+          text: "Transcripts are sent to your chosen AI provider (OpenRouter, OpenAI, Groq, DeepSeek\u2026). If unreachable, Echostrata falls back to Ollama."
+        });
+        this.renderCloudFields(details.createDiv({ cls: "nrt-group" }));
+      } else {
+        const group = details.createDiv({ cls: "nrt-group" });
+        new import_obsidian5.Setting(group).setName("Ollama URL").setDesc("The model list refreshes when you leave this field.").addText((t) => {
+          t.setValue(s.ollamaUrl).onChange(async (v) => {
+            s.ollamaUrl = v.trim() || DEFAULT_SETTINGS.ollamaUrl;
+            await save();
+          });
+          t.inputEl.addEventListener("blur", () => void this.renderOllamaModel());
+        });
+        this.ollamaEl = group.createDiv();
+        void this.renderOllamaModel();
+      }
+    };
+    const buttons = [];
+    for (const o of options) {
+      const active = o.id === "cloud" ? isCloudActive : s.summaryProvider === "ollama";
+      const btn = seg.createEl("button", {
+        cls: "nrt-seg-item" + (active ? " is-active" : ""),
+        attr: { type: "button", role: "radio", "aria-checked": String(active) }
+      });
+      buttons.push(btn);
+      (0, import_obsidian5.setIcon)(btn.createSpan({ cls: "nrt-seg-icon" }), o.icon);
+      const text = btn.createDiv({ cls: "nrt-seg-text" });
+      text.createDiv({ cls: "nrt-seg-title", text: o.title });
+      text.createDiv({ cls: "nrt-seg-sub", text: o.sub });
+      btn.addEventListener("click", () => {
+        if (o.id === "cloud" && isCloudActive) return;
+        if (o.id === "ollama" && s.summaryProvider === "ollama") return;
+        s.summaryProvider = o.id;
+        options.forEach((opt2, idx) => {
+          const isCur = opt2.id === "cloud" ? s.summaryProvider === "cloud" || s.summaryProvider === "openai" : s.summaryProvider === "ollama";
+          buttons[idx].classList.toggle("is-active", isCur);
+          buttons[idx].setAttribute("aria-checked", String(isCur));
+        });
+        renderDetails();
+        void save();
+      });
+    }
+    renderDetails();
+  }
+  renderCloudFields(group) {
+    var _a;
+    const s = this.plugin.settings;
+    const save = () => this.plugin.saveSettings();
+    const hasSecretStorage = isSecretStorageAvailable(this.app);
+    const keyStatus = hasCloudApiKey(this.app);
+    const currentPreset = (_a = PROVIDER_PRESETS.find((p) => p.baseUrl && s.cloudBaseUrl.includes(new URL(p.baseUrl).hostname))) != null ? _a : PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1];
+    new import_obsidian5.Setting(group).setName("Provider preset").setDesc("Quickly fill standard settings for popular providers and routers.").addDropdown((d) => {
+      PROVIDER_PRESETS.forEach((p) => d.addOption(p.id, p.name));
+      d.setValue(currentPreset.id);
+      d.onChange(async (v) => {
+        const preset = PROVIDER_PRESETS.find((p) => p.id === v);
+        if (preset && preset.id !== "custom") {
+          s.cloudBaseUrl = preset.baseUrl;
+          if (preset.defaultModel) s.cloudModel = preset.defaultModel;
+          await save();
+          this.refresh();
+        }
+      });
+    });
+    const keySetting = new import_obsidian5.Setting(group).setName("API key");
+    const pill = keySetting.nameEl.createSpan({ cls: "nrt-pill" });
+    pill.setText(keyStatus.hasKey ? "Configured" : "Not set");
+    pill.addClass(keyStatus.hasKey ? "is-ok" : "is-warn");
+    if (hasSecretStorage) {
+      let desc = "Stored securely in Obsidian's secret storage.";
+      if (keyStatus.source === "secret") desc = "Stored in Obsidian's secret storage.";
+      else if (keyStatus.source === "env") desc = `Using ${keyStatus.envName || "API key"} from environment. Enter a key to store in Obsidian instead.`;
+      keySetting.setDesc(desc);
+      let pendingKey = "";
+      const commit = () => {
+        if (!pendingKey.trim()) {
+          if (!keyStatus.hasKey) new import_obsidian5.Notice("Please enter an API key first.");
+          return;
+        }
+        setCloudSecret(this.app, pendingKey.trim());
+        new import_obsidian5.Notice("API key saved to Obsidian secret storage.");
+        this.refresh();
+      };
+      keySetting.addText((t) => {
+        t.inputEl.type = "password";
+        t.setPlaceholder(keyStatus.hasKey ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" : currentPreset.placeholderKey || "Paste API key\u2026");
+        t.onChange((v) => {
+          pendingKey = v;
+        });
+        t.inputEl.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") commit();
+        });
+      });
+      keySetting.addButton((b) => b.setButtonText(keyStatus.source === "secret" ? "Update" : "Save").onClick(commit));
+      if (keyStatus.source === "secret") {
+        keySetting.addExtraButton((b) => b.setIcon("trash").setTooltip("Remove stored API key").onClick(() => {
+          setCloudSecret(this.app, "");
+          new import_obsidian5.Notice("API key removed from Obsidian secret storage.");
+          this.refresh();
+        }));
+      }
+    } else {
+      keySetting.setDesc(keyStatus.hasKey ? `Using ${keyStatus.envName || "API key"} from the environment.` : "Secret storage is unavailable in this Obsidian version. Set OPENROUTER_API_KEY or OPENAI_API_KEY in your shell environment.");
+    }
+    new import_obsidian5.Setting(group).setName("Base URL").setDesc("API endpoint URL (e.g. OpenRouter, OpenAI, Groq, DeepSeek, local proxy).").addText((t) => t.setPlaceholder(DEFAULT_CLOUD_BASE_URL).setValue(s.cloudBaseUrl).onChange(async (v) => {
+      s.cloudBaseUrl = v.trim() || DEFAULT_CLOUD_BASE_URL;
+      await save();
+    }));
+    new import_obsidian5.Setting(group).setName("Model name").setDesc("Model identifier (e.g. openai/gpt-4o-mini, anthropic/claude-3.5-sonnet, deepseek-chat, gpt-4o).").addText((t) => t.setPlaceholder(DEFAULT_CLOUD_MODEL).setValue(s.cloudModel).onChange(async (v) => {
+      s.cloudModel = v.trim() || DEFAULT_CLOUD_MODEL;
+      await save();
+    }));
+    new import_obsidian5.Setting(group).setName("Connection").setDesc("Sends a test request to verify API credentials and connectivity.").addButton((b) => b.setButtonText("Test connection").onClick(() => {
+      void (async () => {
+        b.setDisabled(true).setButtonText("Testing\u2026");
+        try {
+          const backend = createCloudAiBackend({
+            model: s.cloudModel || DEFAULT_CLOUD_MODEL,
+            baseUrl: s.cloudBaseUrl || DEFAULT_CLOUD_BASE_URL,
+            app: this.app
+          });
+          await backend.complete("You are a test assistant.", 'Respond with: {"status": "ok"}');
+          new import_obsidian5.Notice("Cloud AI connection test succeeded.", 8e3);
+        } catch (err) {
+          new import_obsidian5.Notice(`Connection test failed: ${err.message}`, 12e3);
+        } finally {
+          b.setDisabled(false).setButtonText("Test connection");
+        }
+      })();
     }));
   }
   async saveTemplates() {
@@ -1512,11 +1935,11 @@ var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
     const s = this.plugin.settings;
     const save = () => this.plugin.saveSettings();
     host.empty();
-    new import_obsidian3.Setting(host).setName("Ollama model").setDesc("Loading installed models\u2026");
+    new import_obsidian5.Setting(host).setName("Ollama model").setDesc("Loading installed models\u2026");
     const models = await listOllamaModels(s.ollamaUrl);
     if (host !== this.ollamaEl) return;
     host.empty();
-    const setting = new import_obsidian3.Setting(host).setName("Ollama model");
+    const setting = new import_obsidian5.Setting(host).setName("Ollama model");
     if (models && models.length) {
       const current = matchInstalled(models.map((m) => m.name), s.ollamaModel);
       setting.setDesc(`${models.length} model${models.length > 1 ? "s" : ""} installed in Ollama.`).addDropdown((d) => {
@@ -1542,7 +1965,7 @@ var RecorderSettingTab = class extends import_obsidian3.PluginSettingTab {
 };
 
 // src/session.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 var fs5 = __toESM(require("fs"));
 
 // src/recorder.ts
@@ -2097,7 +2520,7 @@ var RecordingSession = class {
     try {
       const system = await this.resolveSystem();
       if (s.micDeviceId === "default" && await defaultInputIsLoopback()) {
-        new import_obsidian4.Notice("Your macOS default input is a loopback device. Pick your real microphone in Note Recorder settings.", 8e3);
+        new import_obsidian6.Notice("Your macOS default input is a loopback device. Pick your real microphone in Note Recorder settings.", 8e3);
       }
       this.recorder = new AudioRecorder({
         micDeviceId: s.micDeviceId,
@@ -2111,11 +2534,11 @@ var RecordingSession = class {
       await this.recorder.start();
       const err = this.recorder.systemError;
       if (err) {
-        new import_obsidian4.Notice(`System audio not captured \u2014 recording microphone only.
+        new import_obsidian6.Notice(`System audio not captured \u2014 recording microphone only.
 ${err.message}`, 12e3);
         if (err instanceof NativeAudioError && err.isPermission) openScreenRecordingSettings();
       } else if (!system && s.systemDeviceId !== "none") {
-        new import_obsidian4.Notice("No system-audio source available \u2014 recording microphone only. Open the setup assistant.", 8e3);
+        new import_obsidian6.Notice("No system-audio source available \u2014 recording microphone only. Open the setup assistant.", 8e3);
       }
       this.phase = "recording";
     } catch (e) {
@@ -2134,16 +2557,16 @@ ${err.message}`, 12e3);
         const dir = this.plugin.pluginDir;
         if (helperBuilt(dir)) return { kind: "native", bin: helperPath(dir) };
         if (await canBuildHelper()) {
-          const n = new import_obsidian4.Notice("Preparing built-in system-audio capture (one time, ~30 s)\u2026", 0);
+          const n = new import_obsidian6.Notice("Preparing built-in system-audio capture (one time, ~30 s)\u2026", 0);
           try {
             return { kind: "native", bin: await buildHelper(dir) };
           } catch (e) {
-            new import_obsidian4.Notice(e.message, 1e4);
+            new import_obsidian6.Notice(e.message, 1e4);
           } finally {
             n.hide();
           }
         } else {
-          new import_obsidian4.Notice("Built-in system audio needs Xcode Command Line Tools \u2014 open the setup assistant.", 8e3);
+          new import_obsidian6.Notice("Built-in system audio needs Xcode Command Line Tools \u2014 open the setup assistant.", 8e3);
         }
       }
       const dev2 = await resolveSystemDevice("auto");
@@ -2226,8 +2649,7 @@ ${callout("info", "Transcribing\u2026")}`);
         try {
           const template = this.resolveTemplate();
           const data = await summarize(
-            s.ollamaUrl,
-            s.ollamaModel,
+            createSummaryBackend(s, this.plugin.app),
             template,
             {
               noteTitle: this.file.basename,
@@ -2250,7 +2672,7 @@ ${callout("info", "Transcribing\u2026")}`);
       this.set("error", msg);
       const body = [this.embed, callout("warning", "Transcription failed", [msg])].filter(Boolean).join("\n\n");
       await updateBlock(app, this.file, this.id, body, true).catch(() => void 0);
-      new import_obsidian4.Notice(`Note Recorder: ${msg}`, 8e3);
+      new import_obsidian6.Notice(`Note Recorder: ${msg}`, 8e3);
     } finally {
       removeDir(this.workDir);
       this.plugin.onJobFinished(this);
@@ -2261,9 +2683,9 @@ ${callout("info", "Transcribing\u2026")}`);
     const name = `Recording ${stamp(this.startedAt)}.${this.rec.extension}`;
     let target;
     if (s.recordingsFolder) {
-      const folder = (0, import_obsidian4.normalizePath)(s.recordingsFolder);
+      const folder = (0, import_obsidian6.normalizePath)(s.recordingsFolder);
       if (!app.vault.getAbstractFileByPath(folder)) await app.vault.createFolder(folder);
-      target = (0, import_obsidian4.normalizePath)(`${folder}/${name}`);
+      target = (0, import_obsidian6.normalizePath)(`${folder}/${name}`);
     } else {
       target = await app.fileManager.getAvailablePathForAttachment(name, this.file.path);
     }
@@ -2320,11 +2742,11 @@ function plain(paragraphs) {
 }
 
 // src/ui.ts
-var import_obsidian5 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 var WAVE_BARS = 48;
 function putIcon(el, icon) {
   el.empty();
-  (0, import_obsidian5.setIcon)(el, icon);
+  (0, import_obsidian7.setIcon)(el, icon);
   const svgs = el.querySelectorAll("svg");
   for (let i = 0; i < svgs.length - 1; i++) svgs[i].remove();
 }
@@ -2342,7 +2764,7 @@ var NoteUI = class {
   }
   refresh() {
     var _a;
-    const views = this.plugin.app.workspace.getLeavesOfType("markdown").map((l) => l.view).filter((v) => v instanceof import_obsidian5.MarkdownView);
+    const views = this.plugin.app.workspace.getLeavesOfType("markdown").map((l) => l.view).filter((v) => v instanceof import_obsidian7.MarkdownView);
     for (const [v, a] of this.actions) if (!views.includes(v)) {
       a.destroy();
       this.actions.delete(v);
@@ -2719,7 +3141,7 @@ var RecordingBar = class {
     const session = this.plugin.session;
     if (!session || session.file.path !== this.path) return;
     const current = session.activeTemplate.id;
-    const menu = new import_obsidian5.Menu();
+    const menu = new import_obsidian7.Menu();
     menu.addItem((i) => i.setTitle("Summary template").setIsLabel(true));
     for (const t of allTemplates()) {
       menu.addItem((i) => i.setTitle(t.name).setChecked(t.id === current).onClick(() => {
@@ -2735,13 +3157,14 @@ var RecordingBar = class {
 };
 
 // src/setup.ts
-var import_obsidian6 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 var fs6 = __toESM(require("fs"));
-var SUGGESTED = [
+var SUGGESTED_OLLAMA = [
   { name: "qwen3:4b", size: "~2.6 GB" },
   { name: "qwen3:8b", size: "~5.2 GB" }
 ];
-var SetupModal = class extends import_obsidian6.Modal {
+var DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
+var SetupModal = class extends import_obsidian8.Modal {
   constructor(app, plugin) {
     super(app);
     this.plugin = plugin;
@@ -2752,7 +3175,10 @@ var SetupModal = class extends import_obsidian6.Modal {
   onOpen() {
     this.modalEl.addClass("nrt-setup");
     this.titleEl.setText("Note Recorder \u2014 setup");
-    this.contentEl.createEl("p", { cls: "nrt-setup-intro", text: "Everything runs locally on your Mac. Nothing is uploaded." });
+    this.contentEl.createEl("p", {
+      cls: "nrt-setup-intro",
+      text: "Everything runs locally on your Mac by default. Choose your audio sources and summary provider."
+    });
     this.listEl = this.contentEl.createDiv({ cls: "nrt-setup-list" });
     const footer = this.contentEl.createDiv({ cls: "nrt-setup-footer" });
     footer.createEl("button", { text: "Re-check" }).addEventListener("click", () => void this.check());
@@ -2761,7 +3187,7 @@ var SetupModal = class extends import_obsidian6.Modal {
   }
   async check() {
     const s = this.plugin.settings;
-    if (!import_obsidian6.Platform.isMacOS) {
+    if (!import_obsidian8.Platform.isMacOS) {
       this.rows.os = { status: "optional", title: "macOS", desc: "System-audio capture targets macOS. Microphone recording works everywhere." };
     }
     let micOk = false;
@@ -2843,52 +3269,238 @@ var SetupModal = class extends import_obsidian6.Modal {
         actions: [{ label: "Download", cta: true, run: () => void this.downloadModel() }]
       };
     }
-    if (!this.busy.has("ollama")) this.rows.ollama = await this.ollamaRow();
+    if (!this.busy.has("summary")) this.rows.summary = await this.summaryRow();
     this.draw();
   }
-  async ollamaRow() {
+  async summaryRow() {
     const s = this.plugin.settings;
-    const title = "Summaries (Ollama)";
-    if (!s.summaryEnabled) return { status: "optional", title, desc: "Disabled in settings." };
-    const models = await listOllamaModels(s.ollamaUrl);
-    if (!models) {
-      return {
-        status: "optional",
-        title: `${title} \u2014 optional`,
-        desc: "Install and open Ollama to get a title, summary, key points and action items.",
-        actions: [{ label: "Get Ollama", run: () => window.open("https://ollama.com/download") }]
-      };
+    const isCloud = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+    const title = isCloud ? "Summaries (Cloud AI)" : "Summaries (Ollama)";
+    if (!s.summaryEnabled) {
+      return { status: "optional", title, desc: "Disabled in settings." };
     }
-    const names = models.map((m) => m.name);
+    const models = isCloud ? null : await listOllamaModels(s.ollamaUrl);
+    const names = (models != null ? models : []).map((m) => m.name);
     const current = matchInstalled(names, s.ollamaModel);
-    const downloads = SUGGESTED.filter((m) => !matchInstalled(names, m.name)).map((m, i) => ({
-      label: `Download ${m.name} (${m.size})`,
-      cta: !models.length && i === 0,
-      run: () => void this.pullOllama(m.name)
-    }));
-    if (!models.length) {
-      return { status: "missing", title, desc: "Ollama is running but has no models yet. Download one:", actions: downloads };
+    const keyStatus = hasCloudApiKey(this.plugin.app);
+    let status;
+    let desc;
+    if (isCloud) {
+      status = keyStatus.hasKey ? "ok" : "missing";
+      desc = keyStatus.hasKey ? "Ready. Summaries will be generated with your configured Cloud AI provider." : "Cloud AI requires an API key (e.g. OpenRouter, OpenAI, Groq, DeepSeek).";
+    } else if (!models) {
+      status = "optional";
+      desc = "Ollama is not reachable. Install and open it for local summaries, or switch to Cloud AI.";
+    } else if (!models.length) {
+      status = "missing";
+      desc = "Ollama is running but has no models yet. Download one below, or switch to Cloud AI.";
+    } else if (current) {
+      status = "ok";
+      desc = `${models.length} model${models.length > 1 ? "s" : ""} installed. Choose which one writes your summaries.`;
+    } else {
+      status = "missing";
+      desc = `\u201C${s.ollamaModel}\u201D is not installed. Choose one of your installed models.`;
     }
     return {
-      status: current ? "ok" : "missing",
+      status,
       title,
-      desc: current ? `${models.length} model${models.length > 1 ? "s" : ""} installed. Choose which one writes your summaries.` : `\u201C${s.ollamaModel}\u201D is not installed. Choose one of your installed models:`,
-      picker: {
-        label: "Model",
-        placeholder: current ? void 0 : "Choose a model\u2026",
-        options: models.map((m) => ({ value: m.name, label: modelLabel(m) })),
-        value: current != null ? current : "",
-        onChange: (v) => {
-          void (async () => {
-            s.ollamaModel = v;
-            await this.plugin.saveSettings();
-            this.rows.ollama = await this.ollamaRow();
-            this.draw();
-          })();
-        }
-      },
-      actions: downloads
+      desc,
+      render: (body) => this.renderSummary(body, models, current)
     };
+  }
+  field(group, name, desc) {
+    const f = group.createDiv({ cls: "nrt-setup-field" });
+    const info = f.createDiv({ cls: "nrt-setup-field-info" });
+    const nameEl = info.createDiv({ cls: "nrt-setup-field-name", text: name });
+    if (desc) info.createDiv({ cls: "nrt-setup-field-desc", text: desc });
+    return { control: f.createDiv({ cls: "nrt-setup-field-control" }), nameEl };
+  }
+  renderSummary(body, models, current) {
+    const s = this.plugin.settings;
+    const wrap2 = body.createDiv({ cls: "nrt-provider" });
+    const isCloudActive = s.summaryProvider === "cloud" || s.summaryProvider === "openai";
+    const seg = wrap2.createDiv({ cls: "nrt-seg", attr: { role: "radiogroup", "aria-label": "Summary provider" } });
+    const options = [
+      { id: "ollama", title: "Ollama", sub: "Local \xB7 private \xB7 free", icon: "laptop" },
+      { id: "cloud", title: "Cloud AI", sub: "OpenRouter \xB7 OpenAI \xB7 Groq\u2026", icon: "cloud" }
+    ];
+    for (const o of options) {
+      const active = o.id === "cloud" ? isCloudActive : s.summaryProvider === "ollama";
+      const btn = seg.createEl("button", {
+        cls: "nrt-seg-item" + (active ? " is-active" : ""),
+        attr: { type: "button", role: "radio", "aria-checked": String(active) }
+      });
+      (0, import_obsidian8.setIcon)(btn.createSpan({ cls: "nrt-seg-icon" }), o.icon);
+      const text = btn.createDiv({ cls: "nrt-seg-text" });
+      text.createDiv({ cls: "nrt-seg-title", text: o.title });
+      text.createDiv({ cls: "nrt-seg-sub", text: o.sub });
+      btn.addEventListener("click", () => {
+        if (o.id === "cloud" && isCloudActive) return;
+        if (o.id === "ollama" && s.summaryProvider === "ollama") return;
+        s.summaryProvider = o.id;
+        void this.plugin.saveSettings().then(() => this.check());
+      });
+    }
+    if (isCloudActive) {
+      const note = wrap2.createDiv({ cls: "nrt-callout" });
+      (0, import_obsidian8.setIcon)(note.createSpan({ cls: "nrt-callout-icon" }), "info");
+      note.createSpan({
+        text: "Transcripts are sent to your chosen AI provider (OpenRouter, OpenAI, Groq, DeepSeek\u2026). If unreachable, Echostrata falls back to Ollama."
+      });
+      this.renderCloudFields(wrap2.createDiv({ cls: "nrt-setup-group" }));
+    } else {
+      this.renderOllamaFields(wrap2.createDiv({ cls: "nrt-setup-group" }), models, current);
+    }
+  }
+  renderOllamaFields(group, models, current) {
+    const s = this.plugin.settings;
+    const url = this.field(group, "Ollama URL", "The model list refreshes when you leave this field.");
+    const urlInput = url.control.createEl("input", { attr: { type: "text", placeholder: DEFAULT_OLLAMA_URL } });
+    urlInput.value = s.ollamaUrl;
+    urlInput.addEventListener("change", () => {
+      s.ollamaUrl = urlInput.value.trim() || DEFAULT_OLLAMA_URL;
+      void this.plugin.saveSettings().then(() => this.check());
+    });
+    const refresh = (c) => {
+      const b = c.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "Refresh model list" } });
+      (0, import_obsidian8.setIcon)(b, "refresh-cw");
+      b.addEventListener("click", () => void this.check());
+    };
+    if (models && models.length) {
+      const f = this.field(group, "Ollama model", `${models.length} model${models.length > 1 ? "s" : ""} installed in Ollama.`);
+      const sel = f.control.createEl("select", { cls: "dropdown" });
+      if (!current) {
+        const o = sel.createEl("option", { text: "Choose a model\u2026" });
+        o.value = "";
+        o.disabled = true;
+      }
+      for (const m of models) sel.createEl("option", { text: modelLabel(m) }).value = m.name;
+      sel.value = current != null ? current : "";
+      sel.addEventListener("change", () => {
+        if (!sel.value) return;
+        s.ollamaModel = sel.value;
+        void this.plugin.saveSettings().then(() => this.check());
+      });
+      refresh(f.control);
+    } else if (models) {
+      const f = this.field(group, "Ollama model", "Ollama is running but has no models.");
+      SUGGESTED_OLLAMA.forEach((m, i) => {
+        f.control.createEl("button", { text: `Download ${m.name} (${m.size})`, cls: i === 0 ? "mod-cta" : "" }).addEventListener("click", () => void this.pullOllama(m.name));
+      });
+      refresh(f.control);
+    } else {
+      const f = this.field(group, "Ollama model", "Ollama is not reachable \u2014 start Ollama, then refresh.");
+      f.control.createEl("button", { text: "Get Ollama" }).addEventListener("click", () => window.open("https://ollama.com/download"));
+      refresh(f.control);
+    }
+  }
+  renderCloudFields(group) {
+    var _a;
+    const s = this.plugin.settings;
+    const app = this.plugin.app;
+    const keyStatus = hasCloudApiKey(app);
+    const currentPreset = (_a = PROVIDER_PRESETS.find((p) => p.baseUrl && s.cloudBaseUrl.includes(new URL(p.baseUrl).hostname))) != null ? _a : PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1];
+    const presetField = this.field(group, "Provider preset", "Quickly fill settings for OpenRouter, OpenAI, Groq, etc.");
+    const presetSel = presetField.control.createEl("select", { cls: "dropdown" });
+    for (const p of PROVIDER_PRESETS) {
+      const opt2 = presetSel.createEl("option", { text: p.name });
+      opt2.value = p.id;
+    }
+    presetSel.value = currentPreset.id;
+    presetSel.addEventListener("change", () => {
+      const chosen = PROVIDER_PRESETS.find((p) => p.id === presetSel.value);
+      if (chosen && chosen.id !== "custom") {
+        s.cloudBaseUrl = chosen.baseUrl;
+        if (chosen.defaultModel) s.cloudModel = chosen.defaultModel;
+        void this.plugin.saveSettings().then(() => this.check());
+      }
+    });
+    const key2 = this.field(group, "API key", "");
+    const pill = key2.nameEl.createSpan({ cls: "nrt-pill" });
+    pill.setText(keyStatus.hasKey ? "Configured" : "Not set");
+    pill.addClass(keyStatus.hasKey ? "is-ok" : "is-warn");
+    const keyDesc = key2.nameEl.parentElement.createDiv({ cls: "nrt-setup-field-desc" });
+    if (isSecretStorageAvailable(app)) {
+      keyDesc.setText(
+        keyStatus.source === "secret" ? "Stored in Obsidian's secret storage." : keyStatus.source === "env" ? `Using ${keyStatus.envName || "API key"} from environment. Enter a key to store in Obsidian instead.` : "Stored in Obsidian's secret storage."
+      );
+      const input = key2.control.createEl("input", {
+        attr: { type: "password", placeholder: keyStatus.hasKey ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" : currentPreset.placeholderKey || "Paste API key\u2026" }
+      });
+      const commit = () => {
+        const v = input.value.trim();
+        if (!v) {
+          if (!keyStatus.hasKey) new import_obsidian8.Notice("Please enter an API key first.");
+          return;
+        }
+        setCloudSecret(app, v);
+        new import_obsidian8.Notice("API key saved to Obsidian secret storage.");
+        void this.check();
+      };
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") commit();
+      });
+      key2.control.createEl("button", { text: keyStatus.source === "secret" ? "Update" : "Save key", cls: "mod-cta" }).addEventListener("click", commit);
+      if (keyStatus.source === "secret") {
+        const rm = key2.control.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "Remove stored API key" } });
+        (0, import_obsidian8.setIcon)(rm, "trash");
+        rm.addEventListener("click", () => {
+          setCloudSecret(app, "");
+          new import_obsidian8.Notice("API key removed from Obsidian secret storage.");
+          void this.check();
+        });
+      }
+    } else {
+      keyDesc.setText(
+        keyStatus.hasKey ? `Using ${keyStatus.envName || "API key"} from the environment.` : "Secret storage is unavailable in this Obsidian version. Set OPENROUTER_API_KEY or OPENAI_API_KEY in your shell environment (~/.zshrc or ~/.bashrc)."
+      );
+    }
+    const base = this.field(group, "Base URL", "API endpoint (e.g. OpenRouter, OpenAI, Groq).");
+    const baseInput = base.control.createEl("input", { attr: { type: "text", placeholder: DEFAULT_CLOUD_BASE_URL } });
+    baseInput.value = s.cloudBaseUrl;
+    baseInput.addEventListener("change", () => {
+      s.cloudBaseUrl = baseInput.value.trim() || DEFAULT_CLOUD_BASE_URL;
+      void this.plugin.saveSettings();
+    });
+    const modelField = this.field(group, "Model name", "Model identifier (e.g. openai/gpt-4o-mini, anthropic/claude-3.5-sonnet).");
+    const modelInput = modelField.control.createEl("input", {
+      attr: { type: "text", placeholder: DEFAULT_CLOUD_MODEL }
+    });
+    modelInput.value = s.cloudModel;
+    modelInput.addEventListener("change", () => {
+      s.cloudModel = modelInput.value.trim() || DEFAULT_CLOUD_MODEL;
+      void this.plugin.saveSettings();
+    });
+    const conn = this.field(group, "Connection", "Sends a test request to verify credentials.");
+    conn.control.createEl("button", { text: "Test connection" }).addEventListener("click", () => void this.testCloudConnection());
+  }
+  async testCloudConnection() {
+    const s = this.plugin.settings;
+    this.busy.add("summary");
+    const row = {
+      status: "working",
+      title: "Summaries (Cloud AI)",
+      desc: "Testing connection to Cloud AI provider\u2026",
+      progress: null
+    };
+    this.rows.summary = row;
+    this.draw();
+    try {
+      const backend = createCloudAiBackend({
+        model: s.cloudModel || DEFAULT_CLOUD_MODEL,
+        baseUrl: s.cloudBaseUrl || DEFAULT_CLOUD_BASE_URL,
+        app: this.plugin.app
+      });
+      await backend.complete("You are a test assistant.", 'Respond with: {"status": "ok"}');
+      new import_obsidian8.Notice("Cloud AI connection test succeeded.");
+    } catch (e) {
+      const msg = e.message;
+      row.log = `Connection failed: ${msg}`;
+      new import_obsidian8.Notice(`Connection test failed: ${msg}`, 12e3);
+    } finally {
+      this.busy.delete("summary");
+      await this.check();
+    }
   }
   async buildNative() {
     this.busy.add("native");
@@ -2945,9 +3557,9 @@ var SetupModal = class extends import_obsidian6.Modal {
     await this.check();
   }
   async pullOllama(name) {
-    this.busy.add("ollama");
+    this.busy.add("summary");
     const row = { status: "working", title: "Summaries (Ollama)", desc: `Downloading ${name}\u2026`, progress: null };
-    this.rows.ollama = row;
+    this.rows.summary = row;
     this.draw();
     try {
       await postNdjson(`${this.plugin.settings.ollamaUrl.replace(/\/$/, "")}/api/pull`, { model: name, stream: true }, (o) => {
@@ -2961,7 +3573,7 @@ var SetupModal = class extends import_obsidian6.Modal {
     } catch (e) {
       row.log = `Failed: ${e.message}`;
     }
-    this.busy.delete("ollama");
+    this.busy.delete("summary");
     await this.check();
   }
   drawThrottled() {
@@ -2972,7 +3584,7 @@ var SetupModal = class extends import_obsidian6.Modal {
     }
   }
   draw() {
-    var _a;
+    var _a, _b, _c;
     const scroller = this.contentEl;
     const top = scroller.scrollTop;
     this.listEl.setCssStyles({ minHeight: `${this.listEl.offsetHeight}px` });
@@ -2980,13 +3592,17 @@ var SetupModal = class extends import_obsidian6.Modal {
     for (const row of Object.values(this.rows)) {
       const r = this.listEl.createDiv({ cls: `nrt-setup-row is-${row.status}` });
       const icon = r.createDiv({ cls: "nrt-setup-icon" });
-      if (row.status === "working") icon.createSpan({ cls: "nrt-spinner" });
-      else (0, import_obsidian6.setIcon)(icon, row.status === "ok" ? "check-circle-2" : row.status === "missing" ? "circle-dashed" : "minus-circle");
+      if (row.status === "working") {
+        const sp = icon.createSpan({ cls: "nrt-spinner" });
+        sp.setCssProps({ "animation-delay": `-${Date.now() % 700}ms` });
+      } else {
+        (0, import_obsidian8.setIcon)(icon, row.status === "ok" ? "check-circle-2" : row.status === "missing" ? "circle-dashed" : "minus-circle");
+      }
       const body = r.createDiv({ cls: "nrt-setup-body" });
       body.createDiv({ cls: "nrt-setup-title", text: row.title });
       body.createDiv({ cls: "nrt-setup-desc", text: row.desc });
-      if (row.picker) {
-        const p = row.picker;
+      const pickers = (_a = row.pickers) != null ? _a : row.picker ? [row.picker] : [];
+      for (const p of pickers) {
         const wrap2 = body.createDiv({ cls: "nrt-setup-picker" });
         wrap2.createSpan({ cls: "nrt-setup-picker-label", text: p.label });
         const sel = wrap2.createEl("select", { cls: "dropdown" });
@@ -3001,14 +3617,38 @@ var SetupModal = class extends import_obsidian6.Modal {
         }
         sel.value = p.value;
         sel.addEventListener("change", () => sel.value && p.onChange(sel.value));
+        if (p.button) {
+          const pb = p.button;
+          wrap2.createEl("button", { text: pb.label, cls: pb.cta ? "mod-cta" : "" }).addEventListener("click", pb.run);
+        }
+      }
+      (_b = row.render) == null ? void 0 : _b.call(row, body);
+      if (row.input) {
+        const inp = row.input;
+        const wrap2 = body.createDiv({ cls: "nrt-setup-input-group" });
+        if (inp.label) wrap2.createSpan({ cls: "nrt-setup-picker-label", text: inp.label });
+        const inputEl = wrap2.createEl("input", {
+          attr: { type: inp.type || "text", placeholder: inp.placeholder || "" }
+        });
+        if (inp.value) inputEl.value = inp.value;
+        const btn = wrap2.createEl("button", { text: inp.buttonLabel, cls: "mod-cta" });
+        const submit = () => {
+          const v = inputEl.value.trim();
+          if (v) inp.onSubmit(v);
+        };
+        btn.addEventListener("click", submit);
+        inputEl.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") submit();
+        });
       }
       if (row.status === "working") {
         const track = body.createDiv({ cls: "nrt-track" + (row.progress == null ? " nrt-indeterminate" : "") });
         const fill = track.createDiv({ cls: "nrt-fill" });
+        if (row.progress == null) fill.setCssProps({ "animation-delay": `-${Date.now() % 1100}ms` });
         if (row.progress != null) fill.setCssProps({ width: `${Math.round(row.progress * 100)}%` });
       }
       if (row.log) body.createDiv({ cls: "nrt-setup-log", text: row.log });
-      if ((_a = row.actions) == null ? void 0 : _a.length) {
+      if ((_c = row.actions) == null ? void 0 : _c.length) {
         const a = r.createDiv({ cls: "nrt-setup-actions" });
         row.actions.forEach((act) => a.createEl("button", { text: act.label, cls: act.cta ? "mod-cta" : "" }).addEventListener("click", act.run));
       }
@@ -3022,16 +3662,15 @@ var SetupModal = class extends import_obsidian6.Modal {
 };
 
 // src/resummarize.ts
-var import_obsidian7 = require("obsidian");
+var import_obsidian9 = require("obsidian");
 var NO_TRANSCRIPT = "No Echostrata transcript found here.";
-var isMarkdownFile = (f) => f instanceof import_obsidian7.TFile && f.extension === "md";
+var isMarkdownFile = (f) => f instanceof import_obsidian9.TFile && f.extension === "md";
 async function buildSummary(plugin, md, title, date, template) {
   const tr = parseTranscript(md);
   if (!tr) throw new Error(NO_TRANSCRIPT);
   const s = plugin.settings;
   const data = await summarize(
-    s.ollamaUrl,
-    s.ollamaModel,
+    createSummaryBackend(s, plugin.app),
     template,
     { noteTitle: title, date, duration: tr.duration, speakers: tr.speakers || s.micSpeakerName },
     tr.text
@@ -3039,13 +3678,13 @@ async function buildSummary(plugin, md, title, date, template) {
   return template.render(data).blocks;
 }
 async function run2(task, template) {
-  const notice = new import_obsidian7.Notice(`Applying \u201C${template.name}\u201D\u2026`, 0);
+  const notice = new import_obsidian9.Notice(`Applying \u201C${template.name}\u201D\u2026`, 0);
   try {
     await task();
-    new import_obsidian7.Notice(`Summary updated with \u201C${template.name}\u201D.`);
+    new import_obsidian9.Notice(`Summary updated with \u201C${template.name}\u201D.`);
   } catch (e) {
     console.error("[note-recorder]", e);
-    new import_obsidian7.Notice(`Note Recorder: ${e.message}`, 8e3);
+    new import_obsidian9.Notice(`Note Recorder: ${e.message}`, 8e3);
   } finally {
     notice.hide();
   }
@@ -3073,7 +3712,7 @@ function applyTemplateToTextNode(plugin, node, template) {
 var pointer = null;
 function pickTemplate(plugin, apply, atPointer = false) {
   if (atPointer && pointer) {
-    const menu = new import_obsidian7.Menu();
+    const menu = new import_obsidian9.Menu();
     menu.addItem((i) => i.setTitle("Apply summary template").setIsLabel(true));
     for (const t of allTemplates()) menu.addItem((i) => i.setTitle(t.name).onClick(() => apply(t)));
     menu.showAtPosition(pointer);
@@ -3093,7 +3732,7 @@ function registerResummarize(plugin) {
     id: "change-summary-template",
     name: "Change summary template of this transcript\u2026",
     checkCallback: (checking) => {
-      const view = app.workspace.getActiveViewOfType(import_obsidian7.MarkdownView);
+      const view = app.workspace.getActiveViewOfType(import_obsidian9.MarkdownView);
       if (!(view == null ? void 0 : view.file) || !parseTranscript(view.editor.getValue())) return false;
       const file = view.file;
       if (!checking) pickTemplate(plugin, (t) => void applyTemplateToFile(plugin, file, t));
@@ -3126,7 +3765,7 @@ function registerResummarize(plugin) {
 }
 
 // src/main.ts
-var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
+var NoteRecorderPlugin = class extends import_obsidian10.Plugin {
   constructor() {
     super(...arguments);
     this.session = null;
@@ -3137,7 +3776,7 @@ var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
   get pluginDir() {
     var _a;
     const adapter = this.app.vault.adapter;
-    if (!(adapter instanceof import_obsidian8.FileSystemAdapter)) throw new Error("Desktop vault required");
+    if (!(adapter instanceof import_obsidian10.FileSystemAdapter)) throw new Error("Desktop vault required");
     return path5.join(adapter.getBasePath(), (_a = this.manifest.dir) != null ? _a : `${this.app.vault.configDir}/plugins/${this.manifest.id}`);
   }
   get modelsDir() {
@@ -3155,7 +3794,7 @@ var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
       name: "Record with template\u2026",
       checkCallback: (checking) => {
         var _a;
-        if (this.session || !((_a = this.app.workspace.getActiveViewOfType(import_obsidian8.MarkdownView)) == null ? void 0 : _a.file)) return false;
+        if (this.session || !((_a = this.app.workspace.getActiveViewOfType(import_obsidian10.MarkdownView)) == null ? void 0 : _a.file)) return false;
         if (!checking) new TemplateModal(this.app, (t) => void this.startRecording(void 0, t.id)).open();
         return true;
       }
@@ -3235,9 +3874,9 @@ var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
   }
   async startRecording(view, templateId) {
     var _a;
-    const target = view != null ? view : this.app.workspace.getActiveViewOfType(import_obsidian8.MarkdownView);
+    const target = view != null ? view : this.app.workspace.getActiveViewOfType(import_obsidian10.MarkdownView);
     if (!(target == null ? void 0 : target.file)) {
-      new import_obsidian8.Notice("Open a note first \u2014 the recording is added to it.");
+      new import_obsidian10.Notice("Open a note first \u2014 the recording is added to it.");
       return;
     }
     const session = new RecordingSession(this, target.file, target, templateId);
@@ -3250,7 +3889,7 @@ var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
       this.session = null;
       const err = e;
       const msg = (err == null ? void 0 : err.name) === "NotAllowedError" ? "Microphone access denied. Allow Obsidian in System Settings \u2192 Privacy & Security \u2192 Microphone." : `Could not start recording: ${(_a = err == null ? void 0 : err.message) != null ? _a : e}`;
-      new import_obsidian8.Notice(msg, 8e3);
+      new import_obsidian10.Notice(msg, 8e3);
     }
     this.ui.refresh();
   }
@@ -3274,7 +3913,7 @@ var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
       void job.run();
     } catch (e) {
       this.session = null;
-      new import_obsidian8.Notice(`Recording failed: ${e.message}`, 8e3);
+      new import_obsidian10.Notice(`Recording failed: ${e.message}`, 8e3);
       this.ui.refresh();
       this.updateKeepAwake();
     }
@@ -3284,7 +3923,7 @@ var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
     if (!s) return;
     await s.cancel();
     this.session = null;
-    new import_obsidian8.Notice("Recording discarded.");
+    new import_obsidian10.Notice("Recording discarded.");
     this.ui.refresh();
     this.updateKeepAwake();
   }
@@ -3313,7 +3952,7 @@ var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
   }
   /* ---------------- settings ---------------- */
   async loadSettings() {
-    var _a, _b;
+    var _a, _b, _c;
     const raw = (_a = await this.loadData()) != null ? _a : {};
     const data = raw;
     this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
@@ -3321,6 +3960,13 @@ var NoteRecorderPlugin = class extends import_obsidian8.Plugin {
     if (((_b = data.settingsVersion) != null ? _b : 1) < 2) {
       if (this.settings.systemDeviceId === "auto") this.settings.systemDeviceId = "native";
       this.settings.settingsVersion = 2;
+      await this.saveSettings();
+    }
+    if (((_c = data.settingsVersion) != null ? _c : 1) < 3) {
+      if (!this.settings.summaryProvider) this.settings.summaryProvider = "ollama";
+      if (data.openaiBaseUrl && !this.settings.cloudBaseUrl) this.settings.cloudBaseUrl = data.openaiBaseUrl;
+      if (data.openaiModel && !this.settings.cloudModel) this.settings.cloudModel = data.openaiModel;
+      this.settings.settingsVersion = 3;
       await this.saveSettings();
     }
   }
