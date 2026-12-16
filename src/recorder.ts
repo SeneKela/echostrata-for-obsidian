@@ -120,7 +120,7 @@ export class AudioRecorder {
 	private streams: MediaStream[] = [];
 	private mediaRecorder: MediaRecorder | null = null;
 	private chunks: Blob[] = [];
-	private tap: AudioNode | null = null;
+	private tap: AudioWorkletNode | null = null;
 	private micGainNode: GainNode | null = null;
 	private sysGainNode: GainNode | null = null;
 	private micWriter: WavWriter | null = null;
@@ -133,7 +133,6 @@ export class AudioRecorder {
 	private closed = false;
 	private native: NativeSystemAudio | null = null;
 	private feed: AudioWorkletNode | null = null;
-	private workletReady = false;
 	private micMuted = false;
 	private sysMuted = false;
 	hasSystem = false;
@@ -232,11 +231,6 @@ export class AudioRecorder {
 		if (ctx.state === "suspended") await ctx.resume();
 		await this.loadWorklet(ctx);
 
-		if (this.native && !this.workletReady) {
-			this.native.stop();
-			this.native = null;
-			this.systemError = new Error("AudioWorklet unavailable — cannot use built-in system audio capture.");
-		}
 		this.hasSystem = !!sys || !!this.native;
 
 		const merger = ctx.createChannelMerger(2);
@@ -295,46 +289,30 @@ export class AudioRecorder {
 	}
 
 	private async loadWorklet(ctx: AudioContext): Promise<void> {
+		const url = URL.createObjectURL(new Blob([workletSource()], { type: "application/javascript" }));
 		try {
-			const url = URL.createObjectURL(new Blob([workletSource()], { type: "application/javascript" }));
 			await ctx.audioWorklet.addModule(url);
-			URL.revokeObjectURL(url);
-			this.workletReady = true;
 		} catch (e) {
 			console.warn("[note-recorder] AudioWorklet unavailable", e);
+			throw new Error("AudioWorklet is unavailable — cannot record audio.");
+		} finally {
+			URL.revokeObjectURL(url);
 		}
 	}
 
-	private createTap(ctx: AudioContext): AudioNode {
-		if (this.workletReady) {
-			const node = new AudioWorkletNode(ctx, TAP_NAME, {
-				numberOfInputs: 1,
-				numberOfOutputs: 1,
-				outputChannelCount: [1],
-				channelCount: 2,
-				channelCountMode: "explicit",
-				channelInterpretation: "discrete",
-				processorOptions: { targetRate: TARGET_RATE },
-			});
-			node.port.onmessage = (e: MessageEvent<{ mic: Float32Array; sys: Float32Array; micPeak: number; sysPeak: number }>) =>
-				this.handleChunk(e.data.mic, e.data.sys, e.data.micPeak, e.data.sysPeak);
-			return node;
-		}
-		const sp = ctx.createScriptProcessor(4096, 2, 1);
-		sp.channelInterpretation = "discrete";
-		const rs = [new Resampler(ctx.sampleRate, TARGET_RATE), new Resampler(ctx.sampleRate, TARGET_RATE)];
-		sp.onaudioprocess = (ev: AudioProcessingEvent) => {
-			const ib = ev.inputBuffer;
-			const a = ib.getChannelData(0);
-			const b = ib.numberOfChannels > 1 ? ib.getChannelData(1) : new Float32Array(a.length);
-			const cap = Math.ceil(a.length / rs[0].ratio) + 4;
-			const mo = new Float32Array(cap);
-			const so = new Float32Array(cap);
-			const n = rs[0].process(a, mo, 0);
-			rs[1].process(b, so, 0);
-			this.handleChunk(mo.subarray(0, n), so.subarray(0, n), peak(a), peak(b));
-		};
-		return sp;
+	private createTap(ctx: AudioContext): AudioWorkletNode {
+		const node = new AudioWorkletNode(ctx, TAP_NAME, {
+			numberOfInputs: 1,
+			numberOfOutputs: 1,
+			outputChannelCount: [1],
+			channelCount: 2,
+			channelCountMode: "explicit",
+			channelInterpretation: "discrete",
+			processorOptions: { targetRate: TARGET_RATE },
+		});
+		node.port.onmessage = (e: MessageEvent<{ mic: Float32Array; sys: Float32Array; micPeak: number; sysPeak: number }>) =>
+			this.handleChunk(e.data.mic, e.data.sys, e.data.micPeak, e.data.sysPeak);
+		return node;
 	}
 
 	private handleChunk(mic: Float32Array, sys: Float32Array, micPeak: number, sysPeak: number): void {
@@ -406,8 +384,7 @@ export class AudioRecorder {
 		this.micGainNode = null;
 		this.sysGainNode = null;
 		if (this.tap) {
-			if (this.tap instanceof AudioWorkletNode) this.tap.port.onmessage = null;
-			if (this.tap instanceof ScriptProcessorNode) this.tap.onaudioprocess = null;
+			this.tap.port.onmessage = null;
 			this.tap.disconnect();
 		}
 		this.streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
@@ -415,13 +392,4 @@ export class AudioRecorder {
 		[this.micWriter, this.sysWriter, this.mixWriter].forEach((w) => w?.close());
 		if (this.ctx && this.ctx.state !== "closed") await this.ctx.close();
 	}
-}
-
-function peak(x: Float32Array): number {
-	let p = 0;
-	for (let i = 0; i < x.length; i++) {
-		const v = Math.abs(x[i]);
-		if (v > p) p = v;
-	}
-	return p;
 }

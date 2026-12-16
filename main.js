@@ -1503,17 +1503,17 @@ var NativeSystemAudio = class {
 };
 async function testNative(bin, ms = 4e3) {
   const cap = new NativeSystemAudio(bin);
-  let peak2 = 0;
+  let peak = 0;
   cap.onData = (f) => {
     for (let i = 0; i < f.length; i++) {
       const v = Math.abs(f[i]);
-      if (v > peak2) peak2 = v;
+      if (v > peak) peak = v;
     }
   };
   await cap.start();
   await new Promise((r) => window.setTimeout(r, ms));
   cap.stop();
-  return peak2;
+  return peak;
 }
 
 // src/settings.ts
@@ -1562,7 +1562,7 @@ var dB = (p) => p > 0 ? `${(20 * Math.log10(p)).toFixed(0)} dB` : "-\u221E dB";
 async function testSystemAudio(plugin) {
   const s = plugin.settings;
   if (s.systemDeviceId === "none") return "System audio is set to Off.";
-  let peak2;
+  let peak;
   let source;
   if (s.systemDeviceId === "native") {
     if (!nativeSupported()) throw new Error("Built-in capture needs macOS 13 or later \u2014 choose BlackHole instead.");
@@ -1572,7 +1572,7 @@ async function testSystemAudio(plugin) {
       new import_obsidian5.Notice("Preparing built-in capture (one time, ~30 s)\u2026", 5e3);
       await buildHelper(dir);
     }
-    peak2 = await testNative(helperPath(dir));
+    peak = await testNative(helperPath(dir));
     source = "Built-in macOS capture";
   } else {
     const dev = await resolveSystemDevice(s.systemDeviceId);
@@ -1585,18 +1585,18 @@ async function testSystemAudio(plugin) {
     an.fftSize = 2048;
     ctx.createMediaStreamSource(stream).connect(an);
     const buf = new Float32Array(an.fftSize);
-    peak2 = 0;
+    peak = 0;
     const end = Date.now() + 4e3;
     while (Date.now() < end) {
       an.getFloatTimeDomainData(buf);
-      for (let i = 0; i < buf.length; i++) peak2 = Math.max(peak2, Math.abs(buf[i]));
+      for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i]));
       await new Promise((r) => window.setTimeout(r, 40));
     }
     stream.getTracks().forEach((t) => t.stop());
     await ctx.close();
     source = dev.label;
   }
-  if (peak2 > 3e-3) return `\u2705 ${source}: system audio received (peak ${dB(peak2)}).`;
+  if (peak > 3e-3) return `\u2705 ${source}: system audio received (peak ${dB(peak)}).`;
   return s.systemDeviceId === "native" ? `\u26A0\uFE0F ${source} is running but heard silence. Is something playing? If so, check Privacy & Security \u2192 Screen & System Audio Recording \u2192 Obsidian, then restart Obsidian.` : `\u26A0\uFE0F ${source} heard silence. Set System Settings \u2192 Sound \u2192 Output to a Multi-Output Device that includes ${source} \u2014 or switch to "Built-in macOS capture".`;
 }
 var RecorderSettingTab = class extends import_obsidian5.PluginSettingTab {
@@ -1629,7 +1629,9 @@ var RecorderSettingTab = class extends import_obsidian5.PluginSettingTab {
     const real = devices.filter((d) => d.deviceId !== "default" && d.deviceId !== "communications");
     new import_obsidian5.Setting(containerEl).setName("Microphone").setDesc("Your voice. Avoid choosing a loopback device here.").addDropdown((d) => {
       d.addOption("default", "System default");
-      real.filter((x) => !LOOPBACK_RE.test(x.label)).forEach((x) => d.addOption(x.deviceId, x.label || "Microphone"));
+      real.filter((x) => !LOOPBACK_RE.test(x.label)).forEach((x) => {
+        d.addOption(x.deviceId, x.label || "Microphone");
+      });
       d.setValue(s.micDeviceId).onChange((v) => {
         s.micDeviceId = v;
         void save();
@@ -1639,7 +1641,9 @@ var RecorderSettingTab = class extends import_obsidian5.PluginSettingTab {
       d.addOption("native", "Built-in macOS capture (recommended)");
       d.addOption("auto", "BlackHole / Loopback device (auto-detect)");
       d.addOption("none", "Off \u2014 microphone only");
-      real.forEach((x) => d.addOption(x.deviceId, x.label || "Input"));
+      real.forEach((x) => {
+        d.addOption(x.deviceId, x.label || "Input");
+      });
       d.setValue(s.systemDeviceId).onChange((v) => {
         s.systemDeviceId = v;
         void save();
@@ -1681,14 +1685,18 @@ var RecorderSettingTab = class extends import_obsidian5.PluginSettingTab {
     }));
     new import_obsidian5.Setting(containerEl).setName("Transcription").setHeading();
     new import_obsidian5.Setting(containerEl).setName("Speech model").setDesc("Downloaded once into the plugin folder. Runs offline on your Mac.").addDropdown((d) => {
-      WHISPER_MODELS.forEach((m) => d.addOption(m.id, `${m.label} (${m.size})`));
+      WHISPER_MODELS.forEach((m) => {
+        d.addOption(m.id, `${m.label} (${m.size})`);
+      });
       d.setValue(s.whisperModel).onChange((v) => {
         s.whisperModel = v;
         void save();
       });
     });
     new import_obsidian5.Setting(containerEl).setName("Language").addDropdown((d) => {
-      Object.entries(LANGUAGES).forEach(([k, v]) => d.addOption(k, v));
+      Object.entries(LANGUAGES).forEach(([k, v]) => {
+        d.addOption(k, v);
+      });
       d.setValue(s.language).onChange((v) => {
         s.language = v;
         void save();
@@ -1736,7 +1744,9 @@ var RecorderSettingTab = class extends import_obsidian5.PluginSettingTab {
     templateSetting.addDropdown((d) => {
       var _a, _b;
       const templates = allTemplates();
-      templates.forEach((t) => d.addOption(t.id, t.name));
+      templates.forEach((t) => {
+        d.addOption(t.id, t.name);
+      });
       d.setValue((_b = (_a = findTemplate(s.summaryTemplate)) == null ? void 0 : _a.id) != null ? _b : templates[0].id).onChange((v) => {
         s.summaryTemplate = v;
         describeTemplate();
@@ -1845,7 +1855,9 @@ var RecorderSettingTab = class extends import_obsidian5.PluginSettingTab {
     const keyStatus = hasCloudApiKey(this.app);
     const currentPreset = (_a = PROVIDER_PRESETS.find((p) => p.baseUrl && s.cloudBaseUrl.includes(new URL(p.baseUrl).hostname))) != null ? _a : PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1];
     new import_obsidian5.Setting(group).setName("Provider preset").setDesc("Quickly fill standard settings for popular providers and routers.").addDropdown((d) => {
-      PROVIDER_PRESETS.forEach((p) => d.addOption(p.id, p.name));
+      PROVIDER_PRESETS.forEach((p) => {
+        d.addOption(p.id, p.name);
+      });
       d.setValue(currentPreset.id);
       d.onChange(async (v) => {
         const preset = PROVIDER_PRESETS.find((p) => p.id === v);
@@ -1944,7 +1956,9 @@ var RecorderSettingTab = class extends import_obsidian5.PluginSettingTab {
       const current = matchInstalled(models.map((m) => m.name), s.ollamaModel);
       setting.setDesc(`${models.length} model${models.length > 1 ? "s" : ""} installed in Ollama.`).addDropdown((d) => {
         if (!current) d.addOption(s.ollamaModel, `${s.ollamaModel} \u2014 not installed`);
-        models.forEach((m) => d.addOption(m.name, modelLabel(m)));
+        models.forEach((m) => {
+          d.addOption(m.name, modelLabel(m));
+        });
         d.setValue(current != null ? current : s.ollamaModel).onChange((v) => {
           s.ollamaModel = v;
           void save().then(() => void this.renderOllamaModel());
@@ -2185,7 +2199,6 @@ var AudioRecorder = class {
     this.closed = false;
     this.native = null;
     this.feed = null;
-    this.workletReady = false;
     this.micMuted = false;
     this.sysMuted = false;
     this.hasSystem = false;
@@ -2271,11 +2284,6 @@ var AudioRecorder = class {
     this.ctx = ctx;
     if (ctx.state === "suspended") await ctx.resume();
     await this.loadWorklet(ctx);
-    if (this.native && !this.workletReady) {
-      this.native.stop();
-      this.native = null;
-      this.systemError = new Error("AudioWorklet unavailable \u2014 cannot use built-in system audio capture.");
-    }
     this.hasSystem = !!sys || !!this.native;
     const merger = ctx.createChannelMerger(2);
     const recDest = ctx.createMediaStreamDestination();
@@ -2326,44 +2334,28 @@ var AudioRecorder = class {
     return g;
   }
   async loadWorklet(ctx) {
+    const url = URL.createObjectURL(new Blob([workletSource()], { type: "application/javascript" }));
     try {
-      const url = URL.createObjectURL(new Blob([workletSource()], { type: "application/javascript" }));
       await ctx.audioWorklet.addModule(url);
-      URL.revokeObjectURL(url);
-      this.workletReady = true;
     } catch (e) {
       console.warn("[note-recorder] AudioWorklet unavailable", e);
+      throw new Error("AudioWorklet is unavailable \u2014 cannot record audio.");
+    } finally {
+      URL.revokeObjectURL(url);
     }
   }
   createTap(ctx) {
-    if (this.workletReady) {
-      const node = new AudioWorkletNode(ctx, TAP_NAME, {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        outputChannelCount: [1],
-        channelCount: 2,
-        channelCountMode: "explicit",
-        channelInterpretation: "discrete",
-        processorOptions: { targetRate: TARGET_RATE }
-      });
-      node.port.onmessage = (e) => this.handleChunk(e.data.mic, e.data.sys, e.data.micPeak, e.data.sysPeak);
-      return node;
-    }
-    const sp = ctx.createScriptProcessor(4096, 2, 1);
-    sp.channelInterpretation = "discrete";
-    const rs = [new Resampler(ctx.sampleRate, TARGET_RATE), new Resampler(ctx.sampleRate, TARGET_RATE)];
-    sp.onaudioprocess = (ev) => {
-      const ib = ev.inputBuffer;
-      const a = ib.getChannelData(0);
-      const b = ib.numberOfChannels > 1 ? ib.getChannelData(1) : new Float32Array(a.length);
-      const cap = Math.ceil(a.length / rs[0].ratio) + 4;
-      const mo = new Float32Array(cap);
-      const so = new Float32Array(cap);
-      const n = rs[0].process(a, mo, 0);
-      rs[1].process(b, so, 0);
-      this.handleChunk(mo.subarray(0, n), so.subarray(0, n), peak(a), peak(b));
-    };
-    return sp;
+    const node = new AudioWorkletNode(ctx, TAP_NAME, {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      channelCount: 2,
+      channelCountMode: "explicit",
+      channelInterpretation: "discrete",
+      processorOptions: { targetRate: TARGET_RATE }
+    });
+    node.port.onmessage = (e) => this.handleChunk(e.data.mic, e.data.sys, e.data.micPeak, e.data.sysPeak);
+    return node;
   }
   handleChunk(mic, sys, micPeak, sysPeak) {
     var _a, _b, _c, _d;
@@ -2433,8 +2425,7 @@ var AudioRecorder = class {
     this.micGainNode = null;
     this.sysGainNode = null;
     if (this.tap) {
-      if (this.tap instanceof AudioWorkletNode) this.tap.port.onmessage = null;
-      if (this.tap instanceof ScriptProcessorNode) this.tap.onaudioprocess = null;
+      this.tap.port.onmessage = null;
       this.tap.disconnect();
     }
     this.streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
@@ -2443,14 +2434,6 @@ var AudioRecorder = class {
     if (this.ctx && this.ctx.state !== "closed") await this.ctx.close();
   }
 };
-function peak(x) {
-  let p = 0;
-  for (let i = 0; i < x.length; i++) {
-    const v = Math.abs(x[i]);
-    if (v > p) p = v;
-  }
-  return p;
-}
 
 // src/session.ts
 var newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);

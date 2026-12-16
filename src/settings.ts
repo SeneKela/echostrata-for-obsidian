@@ -186,7 +186,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 			.setDesc("Your voice. Avoid choosing a loopback device here.")
 			.addDropdown((d) => {
 				d.addOption("default", "System default");
-				real.filter((x) => !LOOPBACK_RE.test(x.label)).forEach((x) => d.addOption(x.deviceId, x.label || "Microphone"));
+				real.filter((x) => !LOOPBACK_RE.test(x.label)).forEach((x) => { d.addOption(x.deviceId, x.label || "Microphone"); });
 				d.setValue(s.micDeviceId).onChange((v) => {
 					s.micDeviceId = v;
 					void save();
@@ -200,7 +200,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 				d.addOption("native", "Built-in macOS capture (recommended)");
 				d.addOption("auto", "BlackHole / Loopback device (auto-detect)");
 				d.addOption("none", "Off — microphone only");
-				real.forEach((x) => d.addOption(x.deviceId, x.label || "Input"));
+				real.forEach((x) => { d.addOption(x.deviceId, x.label || "Input"); });
 				d.setValue(s.systemDeviceId).onChange((v) => {
 					s.systemDeviceId = v;
 					void save();
@@ -273,7 +273,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 			.setName("Speech model")
 			.setDesc("Downloaded once into the plugin folder. Runs offline on your Mac.")
 			.addDropdown((d) => {
-				WHISPER_MODELS.forEach((m) => d.addOption(m.id, `${m.label} (${m.size})`));
+				WHISPER_MODELS.forEach((m) => { d.addOption(m.id, `${m.label} (${m.size})`); });
 				d.setValue(s.whisperModel).onChange((v) => {
 					s.whisperModel = v;
 					void save();
@@ -281,7 +281,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 			});
 
 		new Setting(containerEl).setName("Language").addDropdown((d) => {
-			Object.entries(LANGUAGES).forEach(([k, v]) => d.addOption(k, v));
+			Object.entries(LANGUAGES).forEach(([k, v]) => { d.addOption(k, v); });
 			d.setValue(s.language).onChange((v) => {
 				s.language = v;
 				void save();
@@ -352,7 +352,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 		};
 		templateSetting.addDropdown((d) => {
 			const templates = allTemplates();
-			templates.forEach((t) => d.addOption(t.id, t.name));
+			templates.forEach((t) => { d.addOption(t.id, t.name); });
 			d.setValue(findTemplate(s.summaryTemplate)?.id ?? templates[0].id).onChange((v) => {
 				s.summaryTemplate = v;
 				describeTemplate();
@@ -493,7 +493,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 			.setName("Provider preset")
 			.setDesc("Quickly fill standard settings for popular providers and routers.")
 			.addDropdown((d) => {
-				PROVIDER_PRESETS.forEach((p) => d.addOption(p.id, p.name));
+				PROVIDER_PRESETS.forEach((p) => { d.addOption(p.id, p.name); });
 				d.setValue(currentPreset.id);
 				d.onChange(async (v) => {
 					const preset = PROVIDER_PRESETS.find((p) => p.id === v);
@@ -620,7 +620,7 @@ export class RecorderSettingTab extends PluginSettingTab {
 				.setDesc(`${models.length} model${models.length > 1 ? "s" : ""} installed in Ollama.`)
 				.addDropdown((d) => {
 					if (!current) d.addOption(s.ollamaModel, `${s.ollamaModel} — not installed`);
-					models.forEach((m) => d.addOption(m.name, modelLabel(m)));
+					models.forEach((m) => { d.addOption(m.name, modelLabel(m)); });
 					d.setValue(current ?? s.ollamaModel).onChange((v) => {
 						s.ollamaModel = v;
 						void save().then(() => void this.renderOllamaModel());
